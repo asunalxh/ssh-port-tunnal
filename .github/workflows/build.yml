@@ -1,0 +1,91 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # 与本地开发使用的版本保持一致；升级 Flutter 时同步修改这里
+  FLUTTER_VERSION: 3.47.4
+
+jobs:
+  windows:
+    name: windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      # 带插件的项目需要符号链接权限，否则 pub get 会直接失败。
+      # 开启开发者模式即可，失败也不阻塞（runner 通常已有管理员权限）。
+      - name: 开启开发者模式以支持符号链接
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name AllowDevelopmentWithoutDevLicense `
+            -Value 1 -PropertyType DWord -Force | Out-Null
+
+      - name: 解析版本号
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $v = $env:GITHUB_REF.Substring('refs/tags/v'.Length)
+          } else {
+            $line = Select-String -Path pubspec.yaml -Pattern '^version:\s*(.+)$' | Select-Object -First 1
+            $v = ($line.Matches[0].Groups[1].Value.Trim() -split '\+')[0]
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - run: flutter pub get
+
+      - name: 构建
+        run: flutter build windows --release
+
+      - name: 组装分发目录
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $stage = "dist/ssh-tunnal-win-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build/windows/x64/runner/Release/*" $stage -Recurse -Force
+          Copy-Item README.md "$stage/README.md" -Force
+          Compress-Archive -Path $stage `
+            -DestinationPath "dist/ssh-tunnal-win-x64-v$version.zip" -CompressionLevel Optimal -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-tunnal-windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          draft: false
