@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -26,7 +28,15 @@ class Store {
 
   static Future<Store> open() async {
     final prefs = await SharedPreferences.getInstance();
-    const secure = FlutterSecureStorage();
+    // macOS 上插件默认启用 Data Protection Keychain（kSecUseDataProtectionKeychain），
+    // 该模式要求应用带 keychain-access-groups 权限并用正式证书 + 描述文件签名。
+    // 本工程是沙盒 + ad-hoc 签名，用它会返回 errSecMissingEntitlement(-34018)，
+    // 写入直接抛异常。关闭后回退到旧版 Keychain，无需额外权限即可读写。
+    final secure = FlutterSecureStorage(
+      mOptions: defaultTargetPlatform == TargetPlatform.macOS
+          ? const MacOsOptions(usesDataProtectionKeychain: false)
+          : MacOsOptions.defaultOptions,
+    );
     return Store(prefs, secure);
   }
 

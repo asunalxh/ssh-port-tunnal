@@ -196,41 +196,12 @@ macOS 相关配置：
   **这两项缺一个应用就完全不可用**：前者建不了 SSH 连接，后者绑不了本地端口。
 - 部署目标 `MACOSX_DEPLOYMENT_TARGET = 12.0`。
 - 应用图标已替换为项目图标（`tool/gen_icons.ps1` 生成）。
-
-## GitHub Actions 自动打包
-
-`.github/workflows/build.yml`，四个 job：
-
-| job | runner | 作用 |
-| --- | --- | --- |
-| `check` | ubuntu-latest | `flutter analyze` + `flutter test`，失败则后面全部不跑 |
-| `windows` | windows-latest | 构建并打包 `ssh-tunnal-win-x64-<日期>.zip` |
-| `macos` | macos-latest | 构建、ad-hoc 签名，产出 `.zip` 与 `.dmg` |
-| `release` | ubuntu-latest | 仅在推送 `v*` tag 时运行，把产物挂到 GitHub Release |
-
-触发方式：推送到 `main`、向 `main` 提 PR、在 Actions 页手动 `workflow_dispatch`，
-或推送 tag：
-
-```bash
-git tag v1.0.0 && git push origin v1.0.0
-```
-
-产物在对应 run 页面的 Artifacts 里下载（`v*` tag 则直接出现在 Release 里）。
-
-需要注意的点：
-
-- Flutter 版本通过 `env.FLUTTER_VERSION` 固定（当前 `3.47.4`），升级时同步改。
-- Windows 带插件构建需要符号链接权限，workflow 里已加一步开启开发者模式；
-  runner 通常本身就是管理员，因此该步失败也不阻塞。
-- **macOS 产物只有 ad-hoc 签名**，用户首次打开需要右键「打开」，或执行
-  `xattr -dr com.apple.quarantine "SSH Tunnal.app"`。要做正式分发，
-  需要配置 Developer ID 证书与公证（见上一节），并把证书放进
-  Repository secrets。
-- `macos-latest` 是 arm64 机器，产物为 arm64。若要支持 Intel Mac，
-  需在 `ARCHS="arm64 x86_64"` 下用 `xcodebuild` 做 universal 构建，
-  或另加一个 `macos-13`（x86_64）的 matrix 条目。
-- 打 macOS 包用的 `ditto` 不能换成普通 `zip`，否则会丢掉
-  `.app` 内的符号链接与可执行权限。
+- 凭据存储走旧版 Keychain（`MacOsOptions(usesDataProtectionKeychain: false)`，
+  见 `lib/data/store.dart`）。macOS 上插件默认启用 Data Protection Keychain，
+  它要求应用带 `keychain-access-groups` 权限并用正式证书 + 描述文件签名；
+  本工程是沙盒 + ad-hoc 签名，用默认模式写入会返回
+  `errSecMissingEntitlement(-34018)`，表现就是「保存一直转圈」。
+  若后续改用 Developer ID 正式签名并需要钥匙串共享，可再改回默认值并添加该权限。
 
 ## 无 GUI 运行
 

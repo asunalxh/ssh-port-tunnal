@@ -120,17 +120,27 @@ class _ProfileSheetState extends State<ProfileSheet> {
           : _bind.text.trim()
       ..scanCommand = _scan.text.trim().isEmpty ? null : _scan.text.trim();
 
-    await widget.onSave(
-      profile,
-      SshSecrets(
-        password: _auth == AuthMode.password ? _password.text : null,
-        privateKey: _auth == AuthMode.key ? _key.text : null,
-        passphrase:
-            _auth == AuthMode.key && _passphrase.text.isNotEmpty
-                ? _passphrase.text
-                : null,
-      ),
-    );
+    try {
+      await widget.onSave(
+        profile,
+        SshSecrets(
+          password: _auth == AuthMode.password ? _password.text : null,
+          privateKey: _auth == AuthMode.key ? _key.text : null,
+          passphrase:
+              _auth == AuthMode.key && _passphrase.text.isNotEmpty
+                  ? _passphrase.text
+                  : null,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = '保存失败：$e';
+        });
+      }
+      return;
+    }
 
     if (mounted) Navigator.of(context).pop();
   }

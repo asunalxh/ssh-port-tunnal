@@ -12,7 +12,9 @@ ios/Pods/
 macos/Pods/
 
 # 本地解压的 Flutter SDK / 安装包，不应提交
-flutter/
+# 注意：必须用 /flutter/ 锚定到仓库根目录，否则在 macOS 大小写不敏感的
+# 文件系统上会连 macos/Flutter/ 一起忽略，导致 Flutter-*.xcconfig 无法提交。
+/flutter/
 flutter_*.zip
 
 # 打包产物
@@ -20,3 +22,6 @@ dist/
 
 # 项目内临时文件
 .tmp/
+
+# macOS 系统文件
+.DS_Store
