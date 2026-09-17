@@ -122,9 +122,11 @@ Flutter SDK 已解压在 `./flutter`，直接用该路径下的可执行文件�
 ## 打包 Windows 程序
 
 ```powershell
-# 1. 生成多尺寸图标（已生成过，改图标时才需要）
+# 1. 生成图标（已生成过，改图标时才需要；仅 Windows 可跑）
 #    windows/runner/resources/app_icon.ico —— exe 与窗口图标
 #    assets/tray.ico / tray.png            —— 托盘图标
+#    macos/.../AppIcon.appiconset/*.png    —— macOS 应用图标
+pwsh -File tool/gen_icons.ps1
 
 # 2. 编译 release
 .\flutter\bin\flutter.bat build windows --release
@@ -145,6 +147,55 @@ Compress-Archive -Path $stage -DestinationPath "dist\ssh-tunnal-win-x64-v1.0.0.z
 
 需要开始菜单 / 卸载项时，可自行用 Inno Setup 或 NSIS 包一层，
 把 `dist\ssh-tunnal-win-x64` 整个目录作为安装内容即可。
+
+## 打包 macOS 程序
+
+macOS 应用**必须在 macOS 上构建**（Flutter 不支持交叉编译），Windows / Linux 上
+只能准备工程与资源。工程已就绪，在 Mac 上执行：
+
+```bash
+# 一次性：安装 Xcode 命令行工具
+xcode-select --install
+
+# 依赖（插件走 Swift Package Manager，不需要 CocoaPods）
+./flutter/bin/flutter pub get
+
+# 编译
+./flutter/bin/flutter build macos --release
+
+# 产物
+# build/macos/Build/Products/Release/SSH Tunnal.app
+```
+
+分发前需要签名与公证（否则 Gatekeeper 会拦截）：
+
+```bash
+# 签名（替换成自己的证书名）
+codesign --deep --force --options runtime \
+  --sign "Developer ID Application: Your Name (TEAMID)" \
+  "build/macos/Build/Products/Release/SSH Tunnal.app"
+
+# 打包 dmg
+hdiutil create -volname "SSH Tunnal" -srcfolder \
+  "build/macos/Build/Products/Release/SSH Tunnal.app" \
+  -ov -format UDZO dist/ssh-tunnal-macos-v1.0.0.dmg
+
+# 公证
+xcrun notarytool submit dist/ssh-tunnal-macos-v1.0.0.dmg \
+  --apple-id <your@apple.id> --team-id <TEAMID> --password <app-specific-pw> --wait
+xcrun stapler staple dist/ssh-tunnal-macos-v1.0.0.dmg
+```
+
+macOS 相关配置：
+
+- `macos/Runner/Configs/AppInfo.xcconfig` —— `PRODUCT_NAME = SSH Tunnal`、
+  `PRODUCT_BUNDLE_IDENTIFIER = com.asunalxh.sshTunnal`，按需修改。
+  改 bundle id 会让已有的钥匙串条目与偏好设置失效。
+- `macos/Runner/Release.entitlements` / `DebugProfile.entitlements` —— 已开启
+  `network.client`（SSH 出站）与 `network.server`（本地监听隧道端口）。
+  **这两项缺一个应用就完全不可用**：前者建不了 SSH 连接，后者绑不了本地端口。
+- 部署目标 `MACOSX_DEPLOYMENT_TARGET = 12.0`。
+- 应用图标已替换为项目图标（`tool/gen_icons.ps1` 生成）。
 
 ## 无 GUI 运行
 
