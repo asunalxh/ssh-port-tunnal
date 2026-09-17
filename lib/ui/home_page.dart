@@ -7,6 +7,7 @@ import '../state/controller.dart';
 import '../theme.dart';
 import 'detail_page.dart';
 import 'profile_sheet.dart';
+import 'settings_page.dart';
 import 'widgets.dart';
 
 class HomePage extends StatelessWidget {
@@ -23,7 +24,11 @@ class HomePage extends StatelessWidget {
         actions: [
           IconButton(
             tooltip: '设置',
-            onPressed: () => showSettingsSheet(context, controller),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SettingsPage(),
+              ),
+            ),
             icon: const Icon(Icons.settings_rounded),
           ),
           const SizedBox(width: 4),
@@ -66,7 +71,7 @@ class HomePage extends StatelessWidget {
   Widget _addButton(BuildContext context, AppController controller) {
     return FloatingActionButton.extended(
       onPressed: () => _edit(context, controller, null),
-      backgroundColor: AppColors.seed,
+      backgroundColor: context.palette.brand,
       foregroundColor: Colors.white,
       icon: const Icon(Icons.add_rounded),
       label: const Text('新建连接'),
@@ -74,6 +79,7 @@ class HomePage extends StatelessWidget {
   }
 
   Widget _summary(BuildContext context, AppController controller) {
+    final p = context.palette;
     final anyOnline = controller.onlineCount > 0;
     return GlassCard(
       highlight: anyOnline,
@@ -87,7 +93,7 @@ class HomePage extends StatelessWidget {
                     label: '在线连接',
                     value:
                         '${controller.onlineCount}/${controller.sessions.length}',
-                    color: anyOnline ? AppColors.green : AppColors.textDim,
+                    color: anyOnline ? p.success : p.textDim,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -95,7 +101,7 @@ class HomePage extends StatelessWidget {
                   child: StatPill(
                     label: '活动隧道',
                     value: '${controller.activeTunnelCount}',
-                    color: AppColors.cyan,
+                    color: p.accent,
                   ),
                 ),
               ],
@@ -113,12 +119,11 @@ class HomePage extends StatelessWidget {
     AppController controller,
     bool anyOnline,
   ) {
+    final p = context.palette;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 240),
       decoration: BoxDecoration(
-        color: anyOnline
-            ? AppColors.red.withValues(alpha: 0.16)
-            : AppColors.seed,
+        color: anyOnline ? p.danger.withValues(alpha: 0.16) : p.brand,
         borderRadius: BorderRadius.circular(16),
       ),
       child: IconButton(
@@ -134,13 +139,14 @@ class HomePage extends StatelessWidget {
               },
         icon: Icon(
           anyOnline ? Icons.power_settings_new_rounded : Icons.bolt_rounded,
-          color: anyOnline ? AppColors.red : Colors.white,
+          color: anyOnline ? p.danger : Colors.white,
         ),
       ),
     );
   }
 
   Widget _emptyState(BuildContext context, AppController controller) {
+    final p = context.palette;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 40),
@@ -154,27 +160,27 @@ class HomePage extends StatelessWidget {
                 borderRadius: BorderRadius.circular(26),
                 gradient: LinearGradient(
                   colors: [
-                    AppColors.seed.withValues(alpha: 0.25),
-                    AppColors.cyan.withValues(alpha: 0.12),
+                    p.brand.withValues(alpha: p.isDark ? 0.25 : 0.16),
+                    p.accent.withValues(alpha: p.isDark ? 0.12 : 0.08),
                   ],
                 ),
               ),
-              child: const Icon(
-                Icons.hub_rounded,
-                size: 38,
-                color: AppColors.cyan,
-              ),
+              child: Icon(Icons.hub_rounded, size: 38, color: p.accent),
             ),
             const SizedBox(height: 20),
-            const Text(
+            Text(
               '还没有连接',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: AppWeight.bold,
+                color: p.text,
+              ),
             ),
             const SizedBox(height: 8),
-            const Text(
-              '添加一台被穿透主机，登录后会自动扫描其监听端口并建立反向隧道。',
+            Text(
+              '添加一台被穿透主机，登录后会自动扫描其监听端口并建立隧道。',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: AppColors.textDim, height: 1.5),
+              style: TextStyle(fontSize: 13, color: p.textDim, height: 1.5),
             ),
             const SizedBox(height: 22),
             FilledButton.icon(
@@ -227,7 +233,7 @@ class HomePage extends StatelessWidget {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: AppColors.surface,
+      backgroundColor: context.palette.surface,
       builder: (_) => ProfileSheet(
         profile: profile,
         secrets: secrets,
@@ -241,10 +247,10 @@ class HomePage extends StatelessWidget {
     AppController controller,
     SshProfile profile,
   ) async {
+    final p = context.palette;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: AppColors.surfaceHigh,
         title: const Text('删除连接'),
         content: Text('确定删除「${profile.name}」吗？本地保存的凭据也会一并清除。'),
         actions: [
@@ -253,7 +259,7 @@ class HomePage extends StatelessWidget {
             child: const Text('取消'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.red),
+            style: FilledButton.styleFrom(backgroundColor: p.danger),
             onPressed: () => Navigator.of(context).pop(true),
             child: const Text('删除'),
           ),
@@ -266,18 +272,16 @@ class HomePage extends StatelessWidget {
 }
 
 class _ProfileCard extends StatelessWidget {
-  const _ProfileCard({
-    required this.session,
-    required this.onOpen,
-  });
+  const _ProfileCard({required this.session, required this.onOpen});
 
   final SshSession session;
   final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final profile = session.profile;
-    final color = linkStateColor(session.state);
+    final color = linkStateColor(session.state, p);
     final connected = session.isOnline || session.isBusy;
 
     return GlassCard(
@@ -301,9 +305,10 @@ class _ProfileCard extends StatelessWidget {
                       profile.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 15.5,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: AppWeight.bold,
+                        color: p.text,
                       ),
                     ),
                     const SizedBox(height: 3),
@@ -311,10 +316,7 @@ class _ProfileCard extends StatelessWidget {
                       '${profile.username}@${profile.host}:${profile.port}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.textDim,
-                      ),
+                      style: TextStyle(fontSize: 12, color: p.textDim),
                     ),
                   ],
                 ),
@@ -343,120 +345,23 @@ class _ProfileCard extends StatelessWidget {
                     padding: const EdgeInsets.only(top: 10),
                     child: Row(
                       children: [
-                        Text(
-                          session.message ?? linkStateLabel(session.state),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: color),
+                        Flexible(
+                          child: Text(
+                            session.message ?? linkStateLabel(session.state),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: color),
+                          ),
                         ),
                         const Spacer(),
                         if (session.tunnels.isNotEmpty)
                           Text(
                             '${session.activeTunnels}/${session.tunnels.length} 端口',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.textDim,
-                            ),
+                            style: TextStyle(fontSize: 12, color: p.textDim),
                           ),
                       ],
                     ),
                   ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// --------------------------------------------------------------------- 设置
-
-Future<void> showSettingsSheet(
-  BuildContext context,
-  AppController controller,
-) {
-  return showModalBottomSheet<void>(
-    context: context,
-    useSafeArea: true,
-    backgroundColor: AppColors.surface,
-    builder: (context) => ChangeNotifierProvider<AppController>.value(
-      value: controller,
-      child: const _SettingsSheet(),
-    ),
-  );
-}
-
-class _SettingsSheet extends StatelessWidget {
-  const _SettingsSheet();
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = context.watch<AppController>();
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Center(
-            child: Container(
-              width: 42,
-              height: 4,
-              decoration: BoxDecoration(
-                color: AppColors.outline,
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          const Text(
-            '设置',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 10),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('开机自启动'),
-            subtitle: const Text(
-              '桌面端写入系统登录项',
-              style: TextStyle(fontSize: 12, color: AppColors.textDim),
-            ),
-            value: controller.autostart,
-            onChanged: controller.setAutostart,
-          ),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('自启动时无界面运行'),
-            subtitle: const Text(
-              '后台自动建立隧道，可从托盘唤醒',
-              style: TextStyle(fontSize: 12, color: AppColors.textDim),
-            ),
-            value: controller.startHeadless,
-            onChanged: controller.setStartHeadless,
-          ),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('关闭窗口时最小化到托盘'),
-            subtitle: const Text(
-              '仅在桌面端生效',
-              style: TextStyle(fontSize: 12, color: AppColors.textDim),
-            ),
-            value: controller.minimizeToTray,
-            onChanged: controller.setMinimizeToTray,
-          ),
-          const Divider(height: 30),
-          const Text(
-            '关于',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'SSH Tunnal · 自动端口转发\n'
-            '登录被穿透端后执行内置命令扫描其本地监听端口，'
-            '再按需建立隧道映射到本机 127.0.0.1。',
-            style: TextStyle(
-              fontSize: 12.5,
-              color: AppColors.textDim,
-              height: 1.6,
-            ),
           ),
         ],
       ),

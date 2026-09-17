@@ -28,7 +28,7 @@ class DetailPage extends StatelessWidget {
             title: Text(profile.name),
             actions: [
               PopupMenuButton<String>(
-                color: AppColors.surfaceHigh,
+                color: context.palette.surface,
                 icon: const Icon(Icons.more_horiz_rounded),
                 onSelected: (value) {
                   if (value == 'edit') onEdit();
@@ -46,11 +46,11 @@ class DetailPage extends StatelessWidget {
             children: [
               _header(context, profile.name),
               const SizedBox(height: 14),
-              _stats(),
+              _stats(context),
               const SizedBox(height: 14),
               _actions(context),
               const SizedBox(height: 22),
-              _sectionTitle(),
+              _sectionTitle(context),
               const SizedBox(height: 12),
               ..._tunnelList(context),
             ],
@@ -61,8 +61,9 @@ class DetailPage extends StatelessWidget {
   }
 
   Widget _header(BuildContext context, String name) {
+    final p = context.palette;
     final profile = session.profile;
-    final color = linkStateColor(session.state);
+    final color = linkStateColor(session.state, p);
     return GlassCard(
       highlight: session.isOnline,
       child: Column(
@@ -84,9 +85,10 @@ class DetailPage extends StatelessWidget {
                       name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 17,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: AppWeight.bold,
+                        color: p.text,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -94,10 +96,7 @@ class DetailPage extends StatelessWidget {
                       '${profile.username}@${profile.host}:${profile.port}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: AppColors.textDim,
-                      ),
+                      style: TextStyle(fontSize: 12.5, color: p.textDim),
                     ),
                   ],
                 ),
@@ -123,14 +122,15 @@ class DetailPage extends StatelessWidget {
     );
   }
 
-  Widget _stats() {
+  Widget _stats(BuildContext context) {
+    final p = context.palette;
     return Row(
       children: [
         Expanded(
           child: StatPill(
             label: '转发中',
             value: '${session.activeTunnels}/${session.tunnels.length}',
-            color: AppColors.green,
+            color: p.success,
           ),
         ),
         const SizedBox(width: 10),
@@ -138,7 +138,7 @@ class DetailPage extends StatelessWidget {
           child: StatPill(
             label: '上传',
             value: formatBytes(session.bytesUp),
-            color: AppColors.seed,
+            color: p.brand,
           ),
         ),
         const SizedBox(width: 10),
@@ -146,7 +146,7 @@ class DetailPage extends StatelessWidget {
           child: StatPill(
             label: '下载',
             value: formatBytes(session.bytesDown),
-            color: AppColors.cyan,
+            color: p.accent,
           ),
         ),
       ],
@@ -175,6 +175,7 @@ class DetailPage extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         _squareAction(
+          context,
           icon: Icons.refresh_rounded,
           tooltip: '重新扫描端口',
           spinning: session.isBusy,
@@ -184,18 +185,20 @@ class DetailPage extends StatelessWidget {
     );
   }
 
-  Widget _squareAction({
+  Widget _squareAction(
+    BuildContext context, {
     required IconData icon,
     required String tooltip,
     required VoidCallback? onTap,
     bool spinning = false,
   }) {
+    final p = context.palette;
     return Tooltip(
       message: tooltip,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
         decoration: BoxDecoration(
-          color: onTap == null ? AppColors.surfaceHigh : AppColors.seed,
+          color: onTap == null ? p.surfaceHigh : p.brand,
           borderRadius: BorderRadius.circular(14),
         ),
         child: IconButton(
@@ -203,26 +206,35 @@ class DetailPage extends StatelessWidget {
           icon: AnimatedRotation(
             turns: spinning ? 1 : 0,
             duration: const Duration(milliseconds: 900),
-            child: Icon(icon, color: Colors.white, size: 22),
+            child: Icon(
+              icon,
+              color: onTap == null ? p.textDim : Colors.white,
+              size: 22,
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _sectionTitle() {
+  Widget _sectionTitle(BuildContext context) {
+    final p = context.palette;
     final allEnabled =
         session.tunnels.isNotEmpty && session.tunnels.every((t) => t.enabled);
     return Row(
       children: [
-        const Text(
+        Text(
           '转发端口',
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: AppWeight.bold,
+            color: p.text,
+          ),
         ),
         const SizedBox(width: 8),
         Text(
           session.tunnels.isEmpty ? '等待扫描' : '${session.tunnels.length} 个监听',
-          style: const TextStyle(fontSize: 12, color: AppColors.textDim),
+          style: TextStyle(fontSize: 12, color: p.textDim),
         ),
         const Spacer(),
         if (session.tunnels.isNotEmpty)
@@ -235,6 +247,7 @@ class DetailPage extends StatelessWidget {
   }
 
   List<Widget> _tunnelList(BuildContext context) {
+    final p = context.palette;
     if (session.tunnels.isEmpty) {
       return [
         StaggeredItem(
@@ -242,9 +255,9 @@ class DetailPage extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: 34),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: AppColors.surface,
+              color: p.surface,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.outline),
+              border: Border.all(color: p.outline),
             ),
             child: Column(
               children: [
@@ -252,16 +265,13 @@ class DetailPage extends StatelessWidget {
                   session.isOnline
                       ? Icons.search_off_rounded
                       : Icons.wifi_tethering_off_rounded,
-                  color: AppColors.textDim,
+                  color: p.textDim,
                   size: 30,
                 ),
                 const SizedBox(height: 10),
                 Text(
                   session.isOnline ? '被穿透端未发现监听端口' : '连接后自动扫描端口',
-                  style: const TextStyle(
-                    color: AppColors.textDim,
-                    fontSize: 13,
-                  ),
+                  style: TextStyle(color: p.textDim, fontSize: 13),
                 ),
               ],
             ),
@@ -295,21 +305,22 @@ class _TunnelTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final active = tunnel.active;
     final accent = tunnel.error != null
-        ? AppColors.red
+        ? p.danger
         : active
-            ? AppColors.green
-            : AppColors.textDim;
+            ? p.success
+            : p.textDim;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 240),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: p.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: active ? AppColors.green.withValues(alpha: 0.34) : AppColors.outline,
+          color: active ? p.success.withValues(alpha: 0.34) : p.outline,
         ),
       ),
       child: Row(
@@ -318,7 +329,7 @@ class _TunnelTile extends StatelessWidget {
             width: 58,
             padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
             decoration: BoxDecoration(
-              color: AppColors.surfaceHigh,
+              color: p.surfaceHigh,
               borderRadius: BorderRadius.circular(11),
             ),
             child: Column(
@@ -327,7 +338,7 @@ class _TunnelTile extends StatelessWidget {
                   '${tunnel.remotePort}',
                   style: TextStyle(
                     fontSize: 14,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: AppWeight.bold,
                     color: accent,
                   ),
                 ),
@@ -336,10 +347,7 @@ class _TunnelTile extends StatelessWidget {
                   tunnel.process ?? 'tcp',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    color: AppColors.textDim,
-                  ),
+                  style: TextStyle(fontSize: 10, color: p.textDim),
                 ),
               ],
             ),
@@ -357,10 +365,10 @@ class _TunnelTile extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 2),
                     child: Row(
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.arrow_forward_rounded,
                           size: 13,
-                          color: AppColors.textDim,
+                          color: p.textDim,
                         ),
                         const SizedBox(width: 6),
                         Flexible(
@@ -368,9 +376,10 @@ class _TunnelTile extends StatelessWidget {
                             '127.0.0.1:${tunnel.localPort}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: AppWeight.bold,
+                              color: p.text,
                             ),
                           ),
                         ),
@@ -388,7 +397,7 @@ class _TunnelTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
-                    color: tunnel.error != null ? AppColors.red : AppColors.textDim,
+                    color: tunnel.error != null ? p.danger : p.textDim,
                   ),
                 ),
               ],
@@ -404,7 +413,9 @@ class _TunnelTile extends StatelessWidget {
   }
 
   Future<void> _copyLocal(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: '127.0.0.1:${tunnel.localPort}'));
+    await Clipboard.setData(
+      ClipboardData(text: '127.0.0.1:${tunnel.localPort}'),
+    );
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -420,15 +431,12 @@ class _TunnelTile extends StatelessWidget {
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: AppColors.surfaceHigh,
         title: const Text('本地监听端口'),
         content: TextField(
           controller: controller,
           keyboardType: TextInputType.number,
           autofocus: true,
-          decoration: const InputDecoration(
-            hintText: '留空表示与远端端口一致',
-          ),
+          decoration: const InputDecoration(hintText: '留空表示与远端端口一致'),
         ),
         actions: [
           TextButton(

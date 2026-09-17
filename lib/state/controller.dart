@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/foundation.dart';
 
 import '../data/store.dart';
@@ -17,6 +18,8 @@ class AppController extends ChangeNotifier {
   bool autostart = false;
   bool startHeadless = true;
   bool minimizeToTray = true;
+  ThemeMode themeMode = ThemeMode.system;
+  Set<int> defaultOffPorts = <int>{22};
 
   Future<void> init() async {
     autostart = store.autostart;
@@ -30,6 +33,8 @@ class AppController extends ChangeNotifier {
     }
     startHeadless = store.startHeadless;
     minimizeToTray = store.minimizeToTray;
+    themeMode = store.themeMode;
+    defaultOffPorts = store.defaultOffPorts;
 
     for (final profile in store.loadProfiles()) {
       _attach(profile);
@@ -51,6 +56,7 @@ class AppController extends ChangeNotifier {
       onProfileDirty: persistProfiles,
     );
     session.addListener(notifyListeners);
+    session.defaultOffPorts = defaultOffPorts;
     sessions.add(session);
   }
 
@@ -160,6 +166,22 @@ class AppController extends ChangeNotifier {
   Future<void> setMinimizeToTray(bool value) async {
     minimizeToTray = value;
     await store.setMinimizeToTray(value);
+    notifyListeners();
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    themeMode = mode;
+    await store.setThemeMode(mode);
+    notifyListeners();
+  }
+
+  /// 更新「默认关闭端口」列表，只影响之后新发现的端口。
+  Future<void> setDefaultOffPorts(Set<int> ports) async {
+    defaultOffPorts = <int>{...ports};
+    await store.setDefaultOffPorts(defaultOffPorts);
+    for (final session in sessions) {
+      session.defaultOffPorts = defaultOffPorts;
+    }
     notifyListeners();
   }
 

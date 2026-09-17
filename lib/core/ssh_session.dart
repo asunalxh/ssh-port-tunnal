@@ -175,6 +175,9 @@ class SshSession extends ChangeNotifier {
   DateTime? lastScanAt;
   final List<TunnelRuntime> tunnels = <TunnelRuntime>[];
 
+  /// 新发现端口默认不转发的列表（由设置页维护），只影响后续扫描出的新端口。
+  Set<int> defaultOffPorts = <int>{};
+
   SSHClient? _client;
   SshSecrets _secrets = const SshSecrets();
   Timer? _ticker;
@@ -372,7 +375,12 @@ class SshSession extends ChangeNotifier {
     final ruleCountBefore = profile.rules.length;
     for (final remote in found) {
       seen.add(remote.port);
-      final rule = profile.ensureRule(remote.port);
+      final rule = profile.ensureRule(
+        remote.port,
+        // 默认关闭列表（如 22）内的端口不自动开启转发。
+        defaultEnabled:
+            profile.autoForward && !defaultOffPorts.contains(remote.port),
+      );
       rule
         ..remoteHost = remote.connectHost
         ..process = remote.process;

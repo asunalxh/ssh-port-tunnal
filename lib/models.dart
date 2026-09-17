@@ -121,10 +121,13 @@ class SshProfile {
     return null;
   }
 
-  PortRule ensureRule(int remotePort) {
+  PortRule ensureRule(int remotePort, {bool? defaultEnabled}) {
     final existing = ruleFor(remotePort);
     if (existing != null) return existing;
-    final rule = PortRule(remotePort: remotePort, enabled: autoForward);
+    final rule = PortRule(
+      remotePort: remotePort,
+      enabled: defaultEnabled ?? autoForward,
+    );
     rules.add(rule);
     rules.sort((a, b) => a.remotePort.compareTo(b.remotePort));
     return rule;

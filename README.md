@@ -45,15 +45,28 @@ lib/
     autostart.dart              开机自启与平台判断
   state/controller.dart         应用级状态（配置列表、全局开关）
   ui/
-    home_page.dart              连接列表 + 设置面板
+    home_page.dart              连接列表
     detail_page.dart            单条连接的隧道详情
+    settings_page.dart          设置（独立页面：主题 / 启动 / 端口）
     profile_sheet.dart          新建 / 编辑连接
-    widgets.dart                动画组件（呼吸状态点、玻璃卡片、交错入场）
+    widgets.dart                动画组件（呼吸状态点、玻璃卡片、交错入场、渐变头像）
 test/
   remote_scanner_test.dart      端口扫描解析单元测试
-  ui_smoke_test.dart            首页 / 详情页 / 设置面板渲染测试
+  ui_smoke_test.dart            首页 / 详情页 / 设置页 / 主题渲染测试
 assets/tray.png, tray.ico       托盘图标
 ```
+
+## 界面约定
+
+- **主题**：浅色 / 深色两套，默认跟随系统，可在设置页切换。
+  颜色统一走 `AppPalette`（`ThemeExtension`），用 `context.palette` 取用，
+  UI 里不写死色值。
+- **中文字重**：全局只用 `w400` / `w700` 两档，并由 `AppTheme` 把 Material
+  默认文字主题里的 `w500` / `w600` 一并归一。
+  原因是 Windows 的微软雅黑、Linux 常见中文字体基本只有 Regular / Bold 两档，
+  请求中间字重时拉丁字符用真实字重、中文回退到 Regular，同一行会出现
+  「粗细不一致」；同时通过 `fontFamilyFallback` 指定各平台的中文字体。
+  层级改用字号与颜色表达。
 
 ## 快速开始
 
@@ -193,6 +206,18 @@ MethodChannel 调用 Dart 侧的 `main(['--headless'])` 完成隧道建立。
   （注意安全风险）。
 - 断线后按 2s / 3s / 5s / 8s / 13s / 21s 指数退避自动重连。
 
+## 设置
+
+设置是独立页面（右上角齿轮进入），不是抽屉：
+
+- **外观**：主题选择 跟随系统 / 浅色 / 深色。
+- **启动**：开机自启动、自启动时无界面运行、关闭窗口时最小化到托盘。
+- **端口**：**默认关闭的端口**，默认 `22`。扫描到这些端口时不会自动开启转发，
+  避免把 SSH 管理口本身也映射出来，也省掉本地 22 端口冲突。
+  只影响**之后新发现**的端口，已经存在的手动开关不会被覆盖；
+  可用「恢复默认（22）」一键还原。
+- **连接**：全部连接 / 全部断开。
+
 ## 安全
 
 - 密码 / 私钥 / 私钥口令存于系统安全存储（Keychain / Keystore / libsecret），
@@ -211,7 +236,7 @@ MethodChannel 调用 Dart 侧的 `main(['--headless'])` 完成隧道建立。
 | 项目 | 结果 |
 | --- | --- |
 | `flutter analyze` | No issues found |
-| `flutter test` | 11 passed（扫描解析 7 + UI 渲染 4） |
+| `flutter test` | 14 passed（扫描解析 7 + UI / 主题 / 端口默认值 7） |
 | `build windows --debug` / `--release` | 均成功 |
 | 无 GUI 启动（`--headless`） | 进程稳定运行 |
 | GUI 启动（release） | 进程稳定运行 |

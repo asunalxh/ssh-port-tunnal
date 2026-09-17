@@ -15,15 +15,23 @@ class SshTunnalApp extends StatelessWidget {
 
   final AppController controller;
 
+  // ThemeData 构造成本不低，而 controller 每秒都会通知一次，这里缓存。
+  static final ThemeData _light = AppTheme.light();
+  static final ThemeData _dark = AppTheme.dark();
+
   @override
   Widget build(BuildContext context) {
     return ChangeNotifierProvider<AppController>.value(
       value: controller,
-      child: MaterialApp(
-        title: 'SSH Tunnal',
-        debugShowCheckedModeBanner: false,
-        theme: AppTheme.dark(),
-        home: const _Shell(),
+      child: Consumer<AppController>(
+        builder: (context, state, _) => MaterialApp(
+          title: 'SSH Tunnal',
+          debugShowCheckedModeBanner: false,
+          theme: _light,
+          darkTheme: _dark,
+          themeMode: state.themeMode,
+          home: const _Shell(),
+        ),
       ),
     );
   }
@@ -39,12 +47,26 @@ class _Shell extends StatefulWidget {
 class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   AppController get _controller => context.read<AppController>();
 
+  Brightness? _windowBrightness;
+
   @override
   void initState() {
     super.initState();
     if (isDesktop) {
       _initDesktop();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!isDesktop) return;
+    // 主题切换时同步原生窗口底色，避免出现异色边框。
+    final brightness = Theme.of(context).brightness;
+    if (_windowBrightness == brightness) return;
+    _windowBrightness = brightness;
+    final palette = context.palette;
+    windowManager.setBackgroundColor(palette.bg).catchError((Object _) {});
   }
 
   Future<void> _initDesktop() async {

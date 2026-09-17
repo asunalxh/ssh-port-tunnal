@@ -138,6 +138,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
   @override
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).viewInsets.bottom;
+    final p = context.palette;
     return Padding(
       padding: EdgeInsets.only(bottom: bottom),
       child: SingleChildScrollView(
@@ -150,7 +151,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
                 width: 42,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: AppColors.outline,
+                  color: p.outline,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ),
@@ -158,7 +159,11 @@ class _ProfileSheetState extends State<ProfileSheet> {
             const SizedBox(height: 18),
             Text(
               widget.profile == null ? '新建连接' : '编辑连接',
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: AppWeight.bold,
+                color: p.text,
+              ),
             ),
             const SizedBox(height: 20),
             _field(_name, '名称（可选）', '例如：家庭服务器'),
@@ -236,25 +241,28 @@ class _ProfileSheetState extends State<ProfileSheet> {
             ),
             const SizedBox(height: 18),
             _switchTile(
+              context,
               title: '自动穿透全部监听端口',
               subtitle: '扫描到的新端口默认开启转发',
               value: _autoForward,
               onChanged: (v) => setState(() => _autoForward = v),
             ),
             _switchTile(
+              context,
               title: '启动时自动连接',
               subtitle: '应用启动后立即建立隧道',
               value: _autoConnect,
               onChanged: (v) => setState(() => _autoConnect = v),
             ),
             _switchTile(
+              context,
               title: '断线自动重连',
               subtitle: '指数退避重试，最长 21 秒',
               value: _autoReconnect,
               onChanged: (v) => setState(() => _autoReconnect = v),
             ),
             const Divider(height: 28),
-            _advancedToggle(),
+            _advancedToggle(context),
             AnimatedSize(
               duration: const Duration(milliseconds: 260),
               curve: Curves.easeOutCubic,
@@ -287,7 +295,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
                       padding: const EdgeInsets.only(top: 14),
                       child: Text(
                         _error!,
-                        style: const TextStyle(color: AppColors.red),
+                        style: TextStyle(color: p.danger),
                       ),
                     ),
             ),
@@ -310,7 +318,8 @@ class _ProfileSheetState extends State<ProfileSheet> {
     );
   }
 
-  Widget _advancedToggle() {
+  Widget _advancedToggle(BuildContext context) {
+    final p = context.palette;
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: () => setState(() => _advanced = !_advanced),
@@ -318,17 +327,14 @@ class _ProfileSheetState extends State<ProfileSheet> {
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Row(
           children: [
-            const Icon(Icons.tune_rounded, size: 18, color: AppColors.textDim),
+            Icon(Icons.tune_rounded, size: 18, color: p.textDim),
             const SizedBox(width: 10),
-            const Text('高级设置', style: TextStyle(color: AppColors.textDim)),
+            Text('高级设置', style: TextStyle(color: p.textDim)),
             const Spacer(),
             AnimatedRotation(
               turns: _advanced ? 0.5 : 0,
               duration: const Duration(milliseconds: 220),
-              child: const Icon(
-                Icons.expand_more_rounded,
-                color: AppColors.textDim,
-              ),
+              child: Icon(Icons.expand_more_rounded, color: p.textDim),
             ),
           ],
         ),
@@ -358,18 +364,20 @@ class _ProfileSheetState extends State<ProfileSheet> {
     );
   }
 
-  Widget _switchTile({
+  Widget _switchTile(
+    BuildContext context, {
     required String title,
     required String subtitle,
     required bool value,
     required ValueChanged<bool> onChanged,
   }) {
+    final p = context.palette;
     return SwitchListTile.adaptive(
       contentPadding: EdgeInsets.zero,
-      title: Text(title, style: const TextStyle(fontSize: 15)),
+      title: Text(title, style: TextStyle(fontSize: 15, color: p.text)),
       subtitle: Text(
         subtitle,
-        style: const TextStyle(fontSize: 12, color: AppColors.textDim),
+        style: TextStyle(fontSize: 12, color: p.textDim),
       ),
       value: value,
       onChanged: onChanged,
