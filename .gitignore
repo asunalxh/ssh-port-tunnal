@@ -1,0 +1,20 @@
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+pubspec.lock
+.idea/
+.vscode/
+*.iml
+android/.gradle/
+android/local.properties
+ios/Pods/
+macos/Pods/
+
+# 本地解压的 Flutter SDK / 安装包，不应提交
+flutter/
+flutter_*.zip
+
+# 打包产物
+dist/

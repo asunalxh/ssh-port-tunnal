@@ -1,0 +1,27 @@
+name: ssh_tunnal
+description: 基于 SSH 的自动端口转发客户端，支持 Windows / macOS / Linux / Android。
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  dartssh2: ^4.1.0
+  provider: ^6.1.5
+  shared_preferences: ^2.5.5
+  flutter_secure_storage: ^11.2.0
+  tray_manager: ^0.5.3
+  window_manager: ^0.5.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/

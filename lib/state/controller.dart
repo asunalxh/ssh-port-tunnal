@@ -1,0 +1,179 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../data/store.dart';
+import '../models.dart';
+import '../core/autostart.dart';
+import '../core/ssh_session.dart';
+
+/// 应用级状态：配置列表、全局开关、以及每条配置对应的 [SshSession]。
+class AppController extends ChangeNotifier {
+  AppController(this.store);
+
+  final Store store;
+  final List<SshSession> sessions = <SshSession>[];
+
+  bool autostart = false;
+  bool startHeadless = true;
+  bool minimizeToTray = true;
+
+  Future<void> init() async {
+    autostart = store.autostart;
+    // 与系统实际状态对齐（用户可能在外部增删了登录项）。
+    if (isDesktop) {
+      final actual = await Autostart.isEnabled();
+      if (actual != autostart) {
+        autostart = actual;
+        await store.setAutostart(actual);
+      }
+    }
+    startHeadless = store.startHeadless;
+    minimizeToTray = store.minimizeToTray;
+
+    for (final profile in store.loadProfiles()) {
+      _attach(profile);
+    }
+    notifyListeners();
+
+    for (final session in sessions) {
+      if (session.profile.autoConnect) {
+        unawaited(session.connect());
+      }
+    }
+  }
+
+  void _attach(SshProfile profile) {
+    final session = SshSession(
+      profile,
+      loadSecrets: store.loadSecrets,
+      verifyHostKey: _verifyHostKey,
+      onProfileDirty: persistProfiles,
+    );
+    session.addListener(notifyListeners);
+    sessions.add(session);
+  }
+
+  Future<bool> _verifyHostKey(
+    String host,
+    int port,
+    String type,
+    String fingerprint,
+  ) async {
+    final known = store.knownHostFingerprint(host, port);
+    if (known == null) {
+      await store.trustHost(host, port, fingerprint);
+      return true;
+    }
+    return known == fingerprint;
+  }
+
+  // ------------------------------------------------------------------ 配置
+
+  SshProfile? profileById(String id) {
+    for (final session in sessions) {
+      if (session.profile.id == id) return session.profile;
+    }
+    return null;
+  }
+
+  SshSession? sessionById(String id) {
+    for (final session in sessions) {
+      if (session.profile.id == id) return session;
+    }
+    return null;
+  }
+
+  Future<void> saveProfile(SshProfile draft, SshSecrets secrets) async {
+    await store.saveSecrets(draft.id, secrets);
+    final existing = sessionById(draft.id);
+    if (existing == null) {
+      _attach(draft);
+    } else {
+      _copyProfile(draft, existing.profile);
+      await existing.refreshFromProfile();
+    }
+    await persistProfiles();
+    notifyListeners();
+  }
+
+  Future<void> removeProfile(String id) async {
+    final session = sessionById(id);
+    if (session == null) return;
+    session.removeListener(notifyListeners);
+    sessions.remove(session);
+    session.dispose();
+    await store.deleteSecrets(id);
+    await persistProfiles();
+    notifyListeners();
+  }
+
+  Future<SshSecrets> secretsFor(String id) => store.loadSecrets(id);
+
+  Future<void> persistProfiles() =>
+      store.saveProfiles(sessions.map((s) => s.profile).toList());
+
+  void _copyProfile(SshProfile from, SshProfile to) {
+    to
+      ..name = from.name
+      ..host = from.host
+      ..port = from.port
+      ..username = from.username
+      ..authMode = from.authMode
+      ..autoForward = from.autoForward
+      ..autoConnect = from.autoConnect
+      ..autoReconnect = from.autoReconnect
+      ..localBindAddress = from.localBindAddress
+      ..scanCommand = from.scanCommand
+      ..rules
+          .clear()
+      ..rules.addAll(from.rules);
+  }
+
+  // ------------------------------------------------------------------ 全局
+
+  void connectAll() {
+    for (final session in sessions) {
+      unawaited(session.connect());
+    }
+  }
+
+  Future<void> disconnectAll() async {
+    for (final session in sessions) {
+      await session.disconnect();
+    }
+  }
+
+  Future<void> setAutostart(bool value) async {
+    autostart = value;
+    await store.setAutostart(value);
+    await Autostart.setEnabled(value);
+    notifyListeners();
+  }
+
+  Future<void> setStartHeadless(bool value) async {
+    startHeadless = value;
+    await store.setStartHeadless(value);
+    notifyListeners();
+  }
+
+  Future<void> setMinimizeToTray(bool value) async {
+    minimizeToTray = value;
+    await store.setMinimizeToTray(value);
+    notifyListeners();
+  }
+
+  int get onlineCount => sessions.where((s) => s.isOnline).length;
+  int get activeTunnelCount =>
+      sessions.fold(0, (sum, s) => sum + s.activeTunnels);
+
+  @override
+  void dispose() {
+    for (final session in sessions) {
+      session.removeListener(notifyListeners);
+      session.dispose();
+    }
+    sessions.clear();
+    super.dispose();
+  }
+}
