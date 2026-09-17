@@ -1,0 +1,137 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  # 与本地开发使用的版本保持一致；升级 Flutter 时同步修改这里
+  FLUTTER_VERSION: 3.47.4
+
+jobs:
+  check:
+    name: analyze & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  windows:
+    name: windows x64
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      # 带插件的项目需要符号链接权限，否则 pub get 会直接失败。
+      # 开启开发者模式即可，失败也不阻塞（runner 通常已有管理员权限）。
+      - name: 开启开发者模式以支持符号链接
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name AllowDevelopmentWithoutDevLicense `
+            -Value 1 -PropertyType DWord -Force | Out-Null
+
+      - run: flutter pub get
+
+      - name: 构建
+        run: flutter build windows --release
+
+      - name: 组装分发目录
+        shell: pwsh
+        run: |
+          $stage = "dist/ssh-tunnal-win-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build/windows/x64/runner/Release/*" $stage -Recurse -Force
+          Copy-Item README.md "$stage/README.md" -Force
+          $stamp = (Get-Date -Format 'yyyyMMdd')
+          Compress-Archive -Path $stage `
+            -DestinationPath "dist/ssh-tunnal-win-x64-$stamp.zip" -CompressionLevel Optimal -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-tunnal-windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macos
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: 构建
+        run: flutter build macos --release
+
+      - name: 打包 app / dmg
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/SSH Tunnal.app"
+          ARCH=$(uname -m)   # arm64 / x86_64，取决于 runner 架构
+          echo "runner arch = $ARCH"
+          mkdir -p dist
+          # Xcode 默认做 ad-hoc 签名；这里再显式签一次，
+          # 否则 Apple Silicon 上未签名的二进制根本无法启动
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --verbose=2 "$APP"
+          # 必须用 ditto，才能保留符号链接与可执行权限
+          ditto -c -k --keepParent "$APP" "dist/ssh-tunnal-macos-$ARCH.zip"
+          hdiutil create -volname "SSH Tunnal" -srcfolder "$APP" \
+            -ov -format UDZO "dist/ssh-tunnal-macos-$ARCH.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-tunnal-macos
+          path: |
+            dist/*.zip
+            dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          draft: false
