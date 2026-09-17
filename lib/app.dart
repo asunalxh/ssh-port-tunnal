@@ -10,6 +10,20 @@ import 'state/controller.dart';
 import 'theme.dart';
 import 'ui/home_page.dart';
 
+/// 主窗口配置。
+///
+/// 刻意不设置 [WindowOptions.backgroundColor]：Windows 上该选项会让插件调用
+/// `SetWindowCompositionAttribute(ACCENT_ENABLE_GRADIENT)`，把整个非客户区
+/// 一起重绘，导致最小化 / 最大化 / 关闭按钮不可见。标题栏明暗改由
+/// [WindowManager.setBrightness]（`DWMWA_USE_IMMERSIVE_DARK_MODE`）处理。
+const WindowOptions kWindowOptions = WindowOptions(
+  size: Size(860, 640),
+  minimumSize: Size(700, 520),
+  center: true,
+  title: 'SSH Tunnal',
+  titleBarStyle: TitleBarStyle.normal,
+);
+
 class SshTunnalApp extends StatelessWidget {
   const SshTunnalApp({super.key, required this.controller});
 
@@ -61,12 +75,13 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!isDesktop) return;
-    // 主题切换时同步原生窗口底色，避免出现异色边框。
+    // 主题切换时同步原生标题栏明暗。
+    // 注意不要用 setBackgroundColor：它在 Windows 上会重绘整个非客户区，
+    // 把最小化 / 最大化 / 关闭按钮一并盖掉。
     final brightness = Theme.of(context).brightness;
     if (_windowBrightness == brightness) return;
     _windowBrightness = brightness;
-    final palette = context.palette;
-    windowManager.setBackgroundColor(palette.bg).catchError((Object _) {});
+    windowManager.setBrightness(brightness).catchError((Object _) {});
   }
 
   Future<void> _initDesktop() async {

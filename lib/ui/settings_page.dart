@@ -149,16 +149,6 @@ class SettingsPage extends StatelessWidget {
             ),
           ],
         ),
-        if (!controller.defaultOffPorts.contains(22) ||
-            controller.defaultOffPorts.length != 1)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => controller.setDefaultOffPorts(<int>{22}),
-              icon: const Icon(Icons.restart_alt_rounded, size: 18),
-              label: const Text('恢复默认（22）'),
-            ),
-          ),
       ],
     );
   }

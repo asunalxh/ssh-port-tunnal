@@ -12,6 +12,7 @@ import 'package:ssh_tunnal/theme.dart';
 import 'package:ssh_tunnal/ui/detail_page.dart';
 import 'package:ssh_tunnal/ui/home_page.dart';
 import 'package:ssh_tunnal/ui/settings_page.dart';
+import 'package:window_manager/window_manager.dart';
 
 Future<AppController> buildController(List<SshProfile> profiles) async {
   SharedPreferences.setMockInitialValues({});
@@ -158,21 +159,37 @@ void main() {
   });
 
   test('新端口默认关闭列表生效，已有规则不被覆盖', () {
-    final profile = SshProfile(
-      id: 'p',
-      name: 'n',
-      host: 'h',
-      username: 'u',
-    );
+    final profile = SshProfile(id: 'p', name: 'n', host: 'h', username: 'u');
     // 模拟 SshSession._mergePorts 的默认值计算
     const defaultOff = <int>{22};
-    bool defaultEnabled(int port) => profile.autoForward && !defaultOff.contains(port);
+    bool defaultEnabled(int port) =>
+        profile.autoForward && !defaultOff.contains(port);
 
-    expect(profile.ensureRule(8080, defaultEnabled: defaultEnabled(8080)).enabled, isTrue);
-    expect(profile.ensureRule(22, defaultEnabled: defaultEnabled(22)).enabled, isFalse);
+    expect(
+      profile.ensureRule(8080, defaultEnabled: defaultEnabled(8080)).enabled,
+      isTrue,
+    );
+    expect(
+      profile.ensureRule(22, defaultEnabled: defaultEnabled(22)).enabled,
+      isFalse,
+    );
 
     // 用户手动开启后不会被默认值覆盖
     profile.ensureRule(22).enabled = true;
-    expect(profile.ensureRule(22, defaultEnabled: defaultEnabled(22)).enabled, isTrue);
+    expect(
+      profile.ensureRule(22, defaultEnabled: defaultEnabled(22)).enabled,
+      isTrue,
+    );
+  });
+
+  test('窗口配置不得设置 backgroundColor', () {
+    // 设了它会让 window_manager 在 Windows 上调用
+    // SetWindowCompositionAttribute(ACCENT_ENABLE_GRADIENT)，
+    // 标题栏被一并重绘，最小化 / 最大化 / 关闭按钮会消失。
+    expect(kWindowOptions.backgroundColor, isNull);
+    expect(kWindowOptions.titleBarStyle, TitleBarStyle.normal);
+    // 默认窗口别太宽
+    expect(kWindowOptions.size!.width, lessThanOrEqualTo(900));
+    expect(kWindowOptions.minimumSize!.width, lessThanOrEqualTo(720));
   });
 }
