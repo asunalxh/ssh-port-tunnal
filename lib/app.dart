@@ -66,9 +66,42 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   @override
   void initState() {
     super.initState();
+    _controller.confirmHostKeyChange = _confirmHostKeyChange;
     if (isDesktop) {
       _initDesktop();
     }
+  }
+
+  /// 对端主机指纹变化（常见于重装系统）时让用户确认。
+  Future<bool> _confirmHostKeyChange(
+    String host,
+    int port,
+    String fingerprint,
+  ) async {
+    if (!mounted) return false;
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('主机指纹已变更'),
+        content: Text(
+          '$host:$port 的主机密钥与上次记录的不一致，可能是对方重装了系统。\n\n'
+          '新指纹：\n$fingerprint\n\n'
+          '确认这是你的服务器再继续，否则可能存在中间人攻击。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('信任并继续'),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
   }
 
   @override

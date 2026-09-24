@@ -157,6 +157,7 @@ class SshSession extends ChangeNotifier {
     this.profile, {
     required this.loadSecrets,
     required this.verifyHostKey,
+    required this.forgetHostKey,
     required this.onProfileDirty,
   });
 
@@ -168,6 +169,9 @@ class SshSession extends ChangeNotifier {
     String type,
     String fingerprint,
   ) verifyHostKey;
+
+  /// 清除已记录的主机指纹（用于「重新信任主机」）。
+  final Future<void> Function(String host, int port) forgetHostKey;
   final VoidCallback onProfileDirty;
 
   LinkState state = LinkState.idle;
@@ -185,6 +189,7 @@ class SshSession extends ChangeNotifier {
   int _attempt = 0;
   bool _stopped = true;
   bool _disposed = false;
+  bool _hostKeyRejected = false;
 
   bool get isOnline => state == LinkState.online;
   bool get isBusy =>
@@ -203,8 +208,17 @@ class SshSession extends ChangeNotifier {
     _stopped = false;
     _retry?.cancel();
     await _teardownClient();
+    _hostKeyRejected = false;
     _setState(LinkState.connecting);
     _secrets = await loadSecrets(profile.id);
+
+    // 密码模式下如果安全存储里没有密码（例如首次写入失败 / 换了签名导致
+    // Keychain 条目读不到），直接给出明确提示，避免误报成「认证失败」。
+    if (profile.authMode == AuthMode.password &&
+        (_secrets.password == null || _secrets.password!.isEmpty)) {
+      _setState(LinkState.error, '未保存密码，请编辑连接重新填写后保存');
+      return;
+    }
 
     SSHClient? client;
     try {
@@ -229,12 +243,21 @@ class SshSession extends ChangeNotifier {
         onPasswordRequest: profile.authMode == AuthMode.password
             ? _passwordRequest
             : null,
-        onVerifyHostKey: (type, fingerprint) => verifyHostKey(
-          profile.host,
-          profile.port,
-          type,
-          utf8.decode(fingerprint),
-        ),
+        // 部分服务器的 sshd 只开放 keyboard-interactive（PAM 提示密码），
+        // 不注册这个回调就会「密码正确但认证失败」。OpenSSH 命令行会自动走它。
+        onUserInfoRequest: profile.authMode == AuthMode.password
+            ? _userInfoRequest
+            : null,
+        onVerifyHostKey: (type, fingerprint) async {
+          final ok = await verifyHostKey(
+            profile.host,
+            profile.port,
+            type,
+            utf8.decode(fingerprint),
+          );
+          if (!ok) _hostKeyRejected = true;
+          return ok;
+        },
         keepAliveInterval: const Duration(seconds: 15),
         handshakeTimeout: const Duration(seconds: 15),
         authTimeout: const Duration(seconds: 20),
@@ -267,6 +290,15 @@ class SshSession extends ChangeNotifier {
     _setState(LinkState.idle, null);
   }
 
+  /// 主机指纹是否已被拒绝（等待用户决定是否重新信任）。
+  bool get hostKeyRejected => _hostKeyRejected;
+
+  /// 清除已记录的主机指纹并重新连接。
+  Future<void> retrustHostKey() async {
+    await forgetHostKey(profile.host, profile.port);
+    await connect();
+  }
+
   Future<void> rescan() async {
     if (!isOnline) return;
     final previous = state;
@@ -296,6 +328,23 @@ class SshSession extends ChangeNotifier {
   String? _passwordRequest() {
     final password = _secrets.password;
     return (password == null || password.isEmpty) ? null : password;
+  }
+
+  /// keyboard-interactive 认证：把保存的密码回填到密码提示上。
+  ///
+  /// 只有一个提示时（绝大多数 sshd 都是单个 "Password: "）直接回填密码；
+  /// 多个提示（如 密码 + 动态口令）时只填看起来是密码的那个，其余留空。
+  List<String>? _userInfoRequest(SSHUserInfoRequest request) {
+    final password = _secrets.password;
+    if (password == null || password.isEmpty) return null;
+    final prompts = request.prompts;
+    if (prompts.length == 1) return <String>[password];
+    return prompts.map((prompt) {
+      final text = prompt.promptText.toLowerCase();
+      return (text.contains('password') || text.contains('密码'))
+          ? password
+          : '';
+    }).toList();
   }
 
   Future<void> _watch(SSHClient client) async {
@@ -502,6 +551,8 @@ class SshSession extends ChangeNotifier {
   void _fail(Object error) {
     final reason = _describe(error);
     _setState(LinkState.error, reason);
+    // 指纹被拒绝需要用户决定，不自动重连，否则会反复弹窗。
+    if (_hostKeyRejected) return;
     _scheduleRetry(reason);
   }
 
@@ -522,9 +573,19 @@ class SshSession extends ChangeNotifier {
   }
 
   String _describe(Object error) {
+    if (_hostKeyRejected) {
+      return '主机指纹已变更（可能重装系统），已拒绝连接';
+    }
     final text = error.toString();
     if (text.contains('SocketException')) {
       return '无法连接 ${profile.host}:${profile.port}';
+    }
+    if (text.contains('SSHHostkeyError') || text.contains('Hostkey')) {
+      return '主机指纹校验失败，已拒绝连接';
+    }
+    // 指纹被拒绝时 dartssh2 会抛 SSHAuthAbortError，不能当成密码错误。
+    if (text.contains('Connection closed before authentication')) {
+      return '连接在认证前被关闭（主机指纹被拒绝或网络中断）';
     }
     if (text.contains('auth') || text.contains('Auth')) {
       return '认证失败，请检查用户名与密码/密钥';

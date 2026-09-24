@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,7 +22,7 @@ Future<AppController> buildController(List<SshProfile> profiles) async {
       profiles.map((p) => p.encode()).toList(),
     );
   }
-  final controller = AppController(Store(prefs, const FlutterSecureStorage()));
+  final controller = AppController(Store(prefs, null, <String, String>{}));
   await controller.init();
   return controller;
 }

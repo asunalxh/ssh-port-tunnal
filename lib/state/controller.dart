@@ -15,6 +15,10 @@ class AppController extends ChangeNotifier {
   final Store store;
   final List<SshSession> sessions = <SshSession>[];
 
+  /// 主机指纹与记录不一致时询问用户是否信任新指纹；未设置则一律拒绝。
+  Future<bool> Function(String host, int port, String fingerprint)?
+      confirmHostKeyChange;
+
   bool autostart = false;
   bool startHeadless = true;
   bool minimizeToTray = true;
@@ -53,6 +57,7 @@ class AppController extends ChangeNotifier {
       profile,
       loadSecrets: store.loadSecrets,
       verifyHostKey: _verifyHostKey,
+      forgetHostKey: store.forgetHost,
       onProfileDirty: persistProfiles,
     );
     session.addListener(notifyListeners);
@@ -71,7 +76,15 @@ class AppController extends ChangeNotifier {
       await store.trustHost(host, port, fingerprint);
       return true;
     }
-    return known == fingerprint;
+    if (known == fingerprint) return true;
+    // 指纹变化（例如对端重装系统）：让用户确认，确认后覆盖记录。
+    final accept =
+        await confirmHostKeyChange?.call(host, port, fingerprint) ?? false;
+    if (accept) {
+      await store.trustHost(host, port, fingerprint);
+      return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------------ 配置

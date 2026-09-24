@@ -155,32 +155,48 @@ class DetailPage extends StatelessWidget {
 
   Widget _actions(BuildContext context) {
     final connected = session.isOnline || session.isBusy;
-    return Row(
+    return Column(
       children: [
-        Expanded(
-          child: FilledButton.icon(
-            onPressed: () {
-              if (connected) {
-                session.disconnect();
-              } else {
-                session.connect();
-              }
-            },
-            icon: Icon(
-              connected ? Icons.link_off_rounded : Icons.bolt_rounded,
-              size: 20,
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: () {
+                  if (connected) {
+                    session.disconnect();
+                  } else {
+                    session.connect();
+                  }
+                },
+                icon: Icon(
+                  connected ? Icons.link_off_rounded : Icons.bolt_rounded,
+                  size: 20,
+                ),
+                label: Text(connected ? '断开' : '连接'),
+              ),
             ),
-            label: Text(connected ? '断开' : '连接'),
+            const SizedBox(width: 10),
+            _squareAction(
+              context,
+              icon: Icons.refresh_rounded,
+              tooltip: '重新扫描端口',
+              spinning: session.isBusy,
+              onTap: session.isOnline ? session.rescan : null,
+            ),
+          ],
+        ),
+        if (session.hostKeyRejected)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: session.retrustHostKey,
+                icon: const Icon(Icons.shield_outlined, size: 18),
+                label: const Text('重新信任主机并连接'),
+              ),
+            ),
           ),
-        ),
-        const SizedBox(width: 10),
-        _squareAction(
-          context,
-          icon: Icons.refresh_rounded,
-          tooltip: '重新扫描端口',
-          spinning: session.isBusy,
-          onTap: session.isOnline ? session.rescan : null,
-        ),
       ],
     );
   }

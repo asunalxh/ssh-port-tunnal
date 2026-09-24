@@ -1,43 +1,58 @@
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart' show ThemeMode;
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
 
 /// 配置与凭据持久化。
 ///
-/// 普通配置写在 [SharedPreferences]，密码/私钥写入系统安全存储。
+/// 普通配置写在 [SharedPreferences]，密码/私钥写在 App 数据目录下的
+/// `secrets.json`。**不使用系统钥匙串**（macOS 上会反复弹权限框），
+/// 因此该文件只是做了一层轻量混淆，并非真正的加密；其安全性依赖
+/// 应用数据目录的访问权限（macOS 沙盒容器为 0700）。
 class Store {
-  Store(this._prefs, this._secure);
+  Store(this._prefs, this._secretsFile, this._secrets);
 
   static const String _kProfiles = 'profiles';
   static const String _kAutostart = 'autostart';
   static const String _kHeadless = 'start_headless';
   static const String _kTray = 'minimize_to_tray';
-  static const String _kSecretPrefix = 'secret:';
   static const String _kHostKeyPrefix = 'hostkey:';
   static const String _kThemeMode = 'theme_mode';
   static const String _kDefaultOffPorts = 'default_off_ports';
+  static const String _kSecretsFileName = 'secrets.json';
+
+  /// 轻量混淆用的固定密钥（防止文件被直接肉眼读走，不构成加密）。
+  static const String _obfuscationKey = 'ssh-tunnal-local-secret-v1';
 
   final SharedPreferences _prefs;
-  final FlutterSecureStorage _secure;
+  final File? _secretsFile;
+
+  /// profileId -> 混淆后的 [SshSecrets] JSON。
+  final Map<String, String> _secrets;
 
   static Future<Store> open() async {
     final prefs = await SharedPreferences.getInstance();
-    // macOS 上插件默认启用 Data Protection Keychain（kSecUseDataProtectionKeychain），
-    // 该模式要求应用带 keychain-access-groups 权限并用正式证书 + 描述文件签名。
-    // 本工程是沙盒 + ad-hoc 签名，用它会返回 errSecMissingEntitlement(-34018)，
-    // 写入直接抛异常。关闭后回退到旧版 Keychain，无需额外权限即可读写。
-    final secure = FlutterSecureStorage(
-      mOptions: defaultTargetPlatform == TargetPlatform.macOS
-          ? const MacOsOptions(usesDataProtectionKeychain: false)
-          : MacOsOptions.defaultOptions,
-    );
-    return Store(prefs, secure);
+    File? file;
+    final secrets = <String, String>{};
+    try {
+      final dir = await getApplicationSupportDirectory();
+      file = File('${dir.path}/$_kSecretsFileName');
+      if (await file.exists()) {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map) {
+          decoded.forEach((key, value) {
+            secrets['$key'] = '$value';
+          });
+        }
+      }
+    } catch (_) {
+      // 目录不可用或文件损坏时退化为内存态，不阻塞启动。
+    }
+    return Store(prefs, file, secrets);
   }
 
   // ---------------------------------------------------------------- profiles
@@ -65,24 +80,52 @@ class Store {
   // ----------------------------------------------------------------- secrets
 
   Future<SshSecrets> loadSecrets(String profileId) async {
-    final raw = await _secure.read(key: '$_kSecretPrefix$profileId');
+    final raw = _secrets[profileId];
     if (raw == null || raw.isEmpty) return const SshSecrets();
     try {
-      return SshSecrets.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      return SshSecrets.fromJson(
+        jsonDecode(_deobfuscate(raw)) as Map<String, dynamic>,
+      );
     } catch (_) {
       return const SshSecrets();
     }
   }
 
-  Future<void> saveSecrets(String profileId, SshSecrets secrets) {
-    return _secure.write(
-      key: '$_kSecretPrefix$profileId',
-      value: jsonEncode(secrets.toJson()),
-    );
+  Future<void> saveSecrets(String profileId, SshSecrets secrets) async {
+    _secrets[profileId] = _obfuscate(jsonEncode(secrets.toJson()));
+    await _flushSecrets();
   }
 
-  Future<void> deleteSecrets(String profileId) {
-    return _secure.delete(key: '$_kSecretPrefix$profileId');
+  Future<void> deleteSecrets(String profileId) async {
+    _secrets.remove(profileId);
+    await _flushSecrets();
+  }
+
+  Future<void> _flushSecrets() async {
+    final file = _secretsFile;
+    if (file == null) return;
+    await file.parent.create(recursive: true);
+    await file.writeAsString(jsonEncode(_secrets), flush: true);
+  }
+
+  String _obfuscate(String value) {
+    final data = utf8.encode(value);
+    final key = utf8.encode(_obfuscationKey);
+    final out = List<int>.generate(
+      data.length,
+      (i) => data[i] ^ key[i % key.length],
+    );
+    return base64Encode(out);
+  }
+
+  String _deobfuscate(String value) {
+    final data = base64Decode(value);
+    final key = utf8.encode(_obfuscationKey);
+    final out = List<int>.generate(
+      data.length,
+      (i) => data[i] ^ key[i % key.length],
+    );
+    return utf8.decode(out);
   }
 
   // -------------------------------------------------------------- known hosts

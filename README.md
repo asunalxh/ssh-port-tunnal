@@ -38,7 +38,7 @@ lib/
   app.dart                      MaterialApp + 托盘 / 窗口生命周期
   theme.dart                    深色 Material 3 主题
   models.dart                   配置、端口规则、凭据模型
-  data/store.dart               持久化（SharedPreferences + 安全存储）
+  data/store.dart               持久化（SharedPreferences + 本地凭据文件）
   core/
     remote_scanner.dart         扫描命令 + ss/netstat/lsof 输出解析
     ssh_session.dart            SSH 连接、扫描、隧道运行时、自动重连
@@ -115,7 +115,6 @@ Flutter SDK 已解压在 `./flutter`，直接用该路径下的可执行文件�
 
 ### 其他平台要求
 
-- Linux 桌面：`libsecret-1-dev`（flutter_secure_storage 依赖）。
 - Android：需要 JDK 17+（设置 `JAVA_HOME`）以及 Android SDK 的
   `cmdline-tools` 组件，`minSdkVersion >= 23`。
 
@@ -196,12 +195,11 @@ macOS 相关配置：
   **这两项缺一个应用就完全不可用**：前者建不了 SSH 连接，后者绑不了本地端口。
 - 部署目标 `MACOSX_DEPLOYMENT_TARGET = 12.0`。
 - 应用图标已替换为项目图标（`tool/gen_icons.ps1` 生成）。
-- 凭据存储走旧版 Keychain（`MacOsOptions(usesDataProtectionKeychain: false)`，
-  见 `lib/data/store.dart`）。macOS 上插件默认启用 Data Protection Keychain，
-  它要求应用带 `keychain-access-groups` 权限并用正式证书 + 描述文件签名；
-  本工程是沙盒 + ad-hoc 签名，用默认模式写入会返回
-  `errSecMissingEntitlement(-34018)`，表现就是「保存一直转圈」。
-  若后续改用 Developer ID 正式签名并需要钥匙串共享，可再改回默认值并添加该权限。
+- 凭据**不使用系统钥匙串**：密码 / 私钥写在 App 数据目录的 `secrets.json`
+  （见 `lib/data/store.dart`）。这样避免了 macOS 上因 ad-hoc 签名每次重编都
+  弹「xxx 想访问钥匙串」的问题。文件只做了一层轻量混淆（非加密），
+  安全性依赖沙盒容器的目录权限；若日后改用 Developer ID 正式签名，
+  可换回钥匙串存储以提升安全性。
 
 ## 无 GUI 运行
 
@@ -277,9 +275,9 @@ MethodChannel 调用 Dart 侧的 `main(['--headless'])` 完成隧道建立。
 
 ## 安全
 
-- 密码 / 私钥 / 私钥口令存于系统安全存储（Keychain / Keystore / libsecret），
-  不写入普通配置文件。
-- 首次连接采用 TOFU：记住主机指纹，指纹变化时直接拒绝连接。
+- 密码 / 私钥 / 私钥口令写在 App 数据目录的 `secrets.json`，**不使用系统
+  钥匙串**。文件仅做轻量混淆（非加密），请依赖操作系统的账户权限保护它。
+- 首次连接采用 TOFU：记住主机指纹，指纹变化时拒绝并弹窗确认。
 - 除主动修改外，隧道默认只绑定本机回环地址。
 
 ## 已知限制
