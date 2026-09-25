@@ -14,6 +14,8 @@ permissions:
 env:
   # 与本地开发使用的版本保持一致；升级 Flutter 时同步修改这里
   FLUTTER_VERSION: 3.47.4
+  # 强制 JavaScript actions 运行在 Node.js 24（替代默认的 Node.js 20）
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   windows:
