@@ -11,15 +11,13 @@ permissions:
 env:
   # 与本地开发使用的版本保持一致；升级 Flutter 时同步修改这里
   FLUTTER_VERSION: 3.47.4
-  # 强制 JavaScript actions 运行在 Node.js 24（替代默认的 Node.js 20）
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   windows:
     name: windows x64
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: subosito/flutter-action@v2
         with:
@@ -66,7 +64,7 @@ jobs:
           Compress-Archive -Path $stage `
             -DestinationPath "dist/ssh-tunnal-win-x64-v$version.zip" -CompressionLevel Optimal -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ssh-tunnal-windows-x64
           path: dist/*.zip
@@ -78,12 +76,12 @@ jobs:
     needs: [windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
           generate_release_notes: true
