@@ -58,13 +58,15 @@ class _StatusDotState extends State<StatusDot>
     return SizedBox(
       width: size,
       height: size,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) => CustomPaint(
-          painter: _DotPainter(
-            color: widget.color,
-            progress: widget.pulsing ? _controller.value : 0,
-            coreSize: widget.size,
+      child: RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) => CustomPaint(
+            painter: _DotPainter(
+              color: widget.color,
+              progress: widget.pulsing ? _controller.value : 0,
+              coreSize: widget.size,
+            ),
           ),
         ),
       ),
@@ -97,10 +99,19 @@ class _DotPainter extends CustomPainter {
         ring,
       );
     }
-    final glow = Paint()
-      ..color = color.withValues(alpha: 0.25)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
-    canvas.drawCircle(center, coreSize * 0.72, glow);
+    // 用两层半透明圆模拟光晕，替代 MaskFilter.blur：
+    // 视觉接近，但无需每帧做模糊运算。核显笔记本上多个状态点同时
+    // 呼吸时，blur 是主要的掉帧来源。
+    canvas.drawCircle(
+      center,
+      coreSize * 0.98,
+      Paint()..color = color.withValues(alpha: 0.14),
+    );
+    canvas.drawCircle(
+      center,
+      coreSize * 0.74,
+      Paint()..color = color.withValues(alpha: 0.22),
+    );
     canvas.drawCircle(center, coreSize * 0.5, Paint()..color = color);
   }
 
@@ -241,15 +252,17 @@ class _StaggeredItemState extends State<StaggeredItem> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedOpacity(
-      opacity: _visible ? 1 : 0,
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeOut,
-      child: AnimatedSlide(
-        offset: _visible ? Offset.zero : const Offset(0, 0.12),
+    return RepaintBoundary(
+      child: AnimatedOpacity(
+        opacity: _visible ? 1 : 0,
         duration: const Duration(milliseconds: 320),
-        curve: Curves.easeOutCubic,
-        child: widget.child,
+        curve: Curves.easeOut,
+        child: AnimatedSlide(
+          offset: _visible ? Offset.zero : const Offset(0, 0.12),
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeOutCubic,
+          child: widget.child,
+        ),
       ),
     );
   }

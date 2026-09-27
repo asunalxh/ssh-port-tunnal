@@ -98,6 +98,12 @@ class TunnelRuntime extends ChangeNotifier {
   }
 
   Future<void> _handle(SSHClient client, Socket socket) async {
+    // 关闭 Nagle：隧道里多为小包（交互式 SSH / RDP / 数据库），
+    // 默认的 40ms 合并会明显拖慢响应，看起来就像「卡」。
+    try {
+      socket.setOption(SocketOption.tcpNoDelay, true);
+    } catch (_) {}
+
     SSHForwardChannel channel;
     try {
       channel = await client.forwardLocal(remoteHost, remotePort);
@@ -108,40 +114,60 @@ class TunnelRuntime extends ChangeNotifier {
       return;
     }
 
+    error = null;
     connections++;
     _sockets.add(socket);
     _channels.add(channel);
     _notify();
 
-    socket.listen(
-      (data) {
-        bytesUp += data.length;
-        try {
-          channel.sink.add(data);
-        } catch (_) {}
-      },
-      onDone: () => channel.close(),
-      onError: (_) => channel.destroy(),
-      cancelOnError: true,
-    );
-
-    channel.stream.listen(
-      (data) {
-        bytesDown += data.length;
-        try {
-          socket.add(data);
-        } catch (_) {}
-      },
-      onDone: () => socket.destroy(),
-      onError: (_) => socket.destroy(),
-      cancelOnError: true,
-    );
-
-    channel.done.whenComplete(() {
-      socket.destroy();
+    var upDone = false;
+    var downDone = false;
+    var removed = false;
+    void remove() {
+      if (removed) return;
+      removed = true;
       _sockets.remove(socket);
       _channels.remove(channel);
-    });
+    }
+
+    // 用 pipe 而不是手动 add：dartssh2 的通道窗口 / 背压会一路传回本地
+    // socket，远端来不及接收时本端会暂停读取，避免数据在内存里无限堆积
+    // 导致卡死、断流（大文件 / 大流量时尤其明显）。
+    unawaited(
+      socket
+          .map<List<int>>((data) {
+            bytesUp += data.length;
+            return data;
+          })
+          .pipe(channel.sink)
+          .catchError((Object _) {
+            try {
+              channel.destroy();
+            } catch (_) {}
+          })
+          .whenComplete(() {
+            upDone = true;
+            if (downDone) remove();
+          }),
+    );
+
+    unawaited(
+      channel.stream
+          .map<List<int>>((data) {
+            bytesDown += data.length;
+            return data;
+          })
+          .pipe(socket)
+          .catchError((Object _) {
+            try {
+              socket.destroy();
+            } catch (_) {}
+          })
+          .whenComplete(() {
+            downDone = true;
+            if (upDone) remove();
+          }),
+    );
   }
 
   void _notify() {
@@ -190,6 +216,8 @@ class SshSession extends ChangeNotifier {
   bool _stopped = true;
   bool _disposed = false;
   bool _hostKeyRejected = false;
+  int _lastTickUp = 0;
+  int _lastTickDown = 0;
 
   bool get isOnline => state == LinkState.online;
   bool get isBusy =>
@@ -537,8 +565,18 @@ class SshSession extends ChangeNotifier {
 
   void _startTicker() {
     _ticker?.cancel();
+    _lastTickUp = bytesUp;
+    _lastTickDown = bytesDown;
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!_disposed && isOnline) _notify();
+      if (_disposed || !isOnline) return;
+      final up = bytesUp;
+      final down = bytesDown;
+      // 空闲时不再每秒通知一次：否则整个列表每秒重建，笔记本上会明显卡顿。
+      // 只有流量计数真正变化时才刷新。
+      if (up == _lastTickUp && down == _lastTickDown) return;
+      _lastTickUp = up;
+      _lastTickDown = down;
+      _notify();
     });
   }
 
