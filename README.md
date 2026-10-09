@@ -137,7 +137,7 @@ Remove-Item dist -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "$rel\*" $stage -Recurse -Force
 Copy-Item README.md "$stage\README.md" -Force
-Compress-Archive -Path $stage -DestinationPath "dist\ssh-tunnal-win-x64-v1.1.0.zip" -Force
+Compress-Archive -Path $stage -DestinationPath "dist\ssh-tunnal-win-x64-v1.1.1.zip" -Force
 ```
 
 产物约 12 MB（解压后约 29 MB），绿色免安装：解压后直接运行
@@ -177,12 +177,12 @@ codesign --deep --force --options runtime \
 # 打包 dmg
 hdiutil create -volname "SSH Tunnal" -srcfolder \
   "build/macos/Build/Products/Release/SSH Tunnal.app" \
-  -ov -format UDZO dist/ssh-tunnal-macos-v1.1.0.dmg
+  -ov -format UDZO dist/ssh-tunnal-macos-v1.1.1.dmg
 
 # 公证
-xcrun notarytool submit dist/ssh-tunnal-macos-v1.1.0.dmg \
+xcrun notarytool submit dist/ssh-tunnal-macos-v1.1.1.dmg \
   --apple-id <your@apple.id> --team-id <TEAMID> --password <app-specific-pw> --wait
-xcrun stapler staple dist/ssh-tunnal-macos-v1.1.0.dmg
+xcrun stapler staple dist/ssh-tunnal-macos-v1.1.1.dmg
 ```
 
 macOS 相关配置：
