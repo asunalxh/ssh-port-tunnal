@@ -303,12 +303,23 @@ class SshSession extends ChangeNotifier {
       await client.authenticated;
       _attempt = 0;
 
-      _setState(LinkState.scanning);
-      await _scan();
+      // 先用上次已知端口把隧道拉起来，尽量缩短「断线 -> 恢复」的空窗期；
+      // 新建连接时 tunnels 为空，这一步相当于空操作。
       _setState(LinkState.online);
       await _syncTunnels();
       _startTicker();
       unawaited(_watch(client));
+
+      // 再扫描刷新端口列表。扫描失败不影响已经恢复的隧道，避免一次
+      // 扫描异常把正在转发的隧道全部拆掉（表现为「传输中突然断流」）。
+      _setState(LinkState.scanning);
+      try {
+        await _scan();
+        await _syncTunnels();
+        _setState(LinkState.online);
+      } catch (e) {
+        _setState(LinkState.online, '端口扫描失败：${_describe(e)}');
+      }
     } catch (e) {
       await _teardownClient();
       _fail(e);
@@ -492,10 +503,16 @@ class SshSession extends ChangeNotifier {
     }
     tunnels.sort((a, b) => a.remotePort.compareTo(b.remotePort));
 
-    final vanished = tunnels.where((t) => !seen.contains(t.remotePort)).toList();
-    for (final tunnel in vanished) {
-      tunnels.remove(tunnel);
-      unawaited(tunnel.stop());
+    // 扫描结果为空时不做「下线」处理：更可能是命令超时/失败而不是端口真的
+    // 全部消失。否则一次异常扫描会把正在转发的端口全部拆掉（传输中突然断流）。
+    if (found.isNotEmpty) {
+      final vanished = tunnels
+          .where((t) => !seen.contains(t.remotePort))
+          .toList();
+      for (final tunnel in vanished) {
+        tunnels.remove(tunnel);
+        unawaited(tunnel.stop());
+      }
     }
     // 有新发现的端口时把规则写回配置。
     if (profile.rules.length != ruleCountBefore) onProfileDirty();
