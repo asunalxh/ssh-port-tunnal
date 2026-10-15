@@ -38,7 +38,8 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+; 只用 Inno Setup 内置的默认语言；ChineseSimplified.isl 并非官方内置，
+; 引用了会导致编译失败。
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
