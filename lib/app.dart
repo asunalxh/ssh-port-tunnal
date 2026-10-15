@@ -59,15 +59,18 @@ class _Shell extends StatefulWidget {
 }
 
 class _ShellState extends State<_Shell> with TrayListener, WindowListener {
-  AppController get _controller => context.read<AppController>();
+  late final AppController _controller;
 
   Brightness? _windowBrightness;
 
   @override
   void initState() {
     super.initState();
+    _controller = context.read<AppController>();
     _controller.confirmHostKeyChange = _confirmHostKeyChange;
     if (isDesktop) {
+      // 连接状态变化时同步刷新托盘菜单。
+      _controller.addListener(_refreshTrayMenu);
       _initDesktop();
     }
   }
@@ -126,26 +129,66 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
         Platform.isWindows ? 'assets/tray.ico' : 'assets/tray.png',
       );
       await trayManager.setToolTip('SSH Tunnal');
-      await trayManager.setContextMenu(
-        Menu(
-          items: [
-            MenuItem(key: 'show', label: '显示主界面'),
-            MenuItem.separator(),
-            MenuItem(key: 'connect', label: '连接全部'),
-            MenuItem(key: 'disconnect', label: '断开全部'),
-            MenuItem.separator(),
-            MenuItem(key: 'exit', label: '退出'),
-          ],
-        ),
-      );
+      _refreshTrayMenu();
     } catch (_) {
       // 托盘 / 窗口能力不可用时忽略，应用仍可正常使用。
     }
   }
 
+  /// 按当前配置与连接状态重建托盘菜单。
+  ///
+  /// 每个节点是一个复选项（勾选=已连接/连接中），点击即单独连接/断开该节点；
+  /// 节点统一收进「节点」子菜单，避免节点多时主菜单过长。状态变化由
+  /// controller 监听自动刷新（流量变化不再触发，避免频繁重建）。
+  void _refreshTrayMenu() {
+    if (!isDesktop) return;
+    final sessions = _controller.sessions;
+    final online = sessions.where((s) => s.isOnline).length;
+    final total = sessions.length;
+
+    final nodeItems = <MenuItem>[
+      if (sessions.isEmpty)
+        MenuItem(label: '暂无连接', disabled: true)
+      else
+        for (final session in sessions)
+          MenuItem.checkbox(
+            key: 'node:${session.profile.id}',
+            label: session.profile.name,
+            checked: session.isOnline || session.isBusy,
+            onClick: (item) {
+              final connect = !(session.isOnline || session.isBusy);
+              item.checked = connect;
+              if (connect) {
+                session.connect();
+              } else {
+                session.disconnect();
+              }
+            },
+          ),
+    ];
+
+    final menu = Menu(
+      items: [
+        MenuItem(key: 'show', label: '显示主界面'),
+        MenuItem.separator(),
+        MenuItem.submenu(
+          label: total == 0 ? '节点' : '节点（在线 $online/$total）',
+          submenu: Menu(items: nodeItems),
+        ),
+        MenuItem.separator(),
+        MenuItem(key: 'connect', label: '全部连接', disabled: sessions.isEmpty),
+        MenuItem(key: 'disconnect', label: '全部断开', disabled: online == 0),
+        MenuItem.separator(),
+        MenuItem(key: 'exit', label: '退出'),
+      ],
+    );
+    trayManager.setContextMenu(menu).catchError((Object _) {});
+  }
+
   @override
   void dispose() {
     if (isDesktop) {
+      _controller.removeListener(_refreshTrayMenu);
       trayManager.removeListener(this);
       windowManager.removeListener(this);
     }
