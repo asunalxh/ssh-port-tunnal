@@ -1,0 +1,5 @@
+# Shell 脚本必须保持 LF，否则在 macOS / Linux 上无法执行
+*.sh text eol=lf
+
+# Windows 脚本保持原样
+*.ps1 text eol=crlf

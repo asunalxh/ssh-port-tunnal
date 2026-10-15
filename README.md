@@ -157,39 +157,49 @@ macOS 应用**必须在 macOS 上构建**（Flutter 不支持交叉编译），W
 xcode-select --install
 
 # 依赖（插件走 Swift Package Manager，不需要 CocoaPods）
-./flutter/bin/flutter pub get
+# 下文用 flutter 表示已在 PATH 中的 Flutter；若用仓库内 SDK，
+# 换成 ./flutter/bin/flutter 即可。
+flutter pub get
 
-# 编译
-./flutter/bin/flutter build macos --release
-
-# 产物
-# build/macos/Build/Products/Release/SSH Tunnal.app
+# 编译 + 签名 + 打包 zip/dmg（脚本会自动取 pubspec 版本号）
+bash tool/build_macos.sh
+# 也可指定版本： bash tool/build_macos.sh 1.2.0
 ```
 
-分发前需要签名与公证（否则 Gatekeeper 会拦截）：
+脚本产出（`dist/`）：
+
+- `ssh-tunnal-macos-arm64-v<版本>.zip` —— 直接压缩的 `.app`
+- `ssh-tunnal-macos-arm64-v<版本>.dmg` —— 标准安装镜像：左侧 app、右侧
+  `Applications` 快捷方式，并附带「安装说明.txt」，拖进去即完成安装
+
+**安装到 Mac**：打开 dmg，把「SSH Tunnal」拖到「Applications」。
+未配置 Developer ID 时脚本用 ad-hoc 签名，直接双击会被 Gatekeeper 拦截，
+按镜像内「安装说明.txt」操作即可：
+
+1. 在「应用程序」里右键点 SSH Tunnal → 「打开」→ 再点「打开」；
+2. 若提示「已损坏/无法验证开发者」，执行
+   `xattr -dr com.apple.quarantine "/Applications/SSH Tunnal.app"` 后重开。
+
+签名与公证（脚本已内置，按需通过环境变量开启）：
 
 ```bash
-# 签名（替换成自己的证书名）
-codesign --deep --force --options runtime \
-  --sign "Developer ID Application: Your Name (TEAMID)" \
-  "build/macos/Build/Products/Release/SSH Tunnal.app"
+# 正式签名 + 公证（替换成自己的证书名与 notarytool profile）
+DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
+NOTARY_PROFILE="my-notary-profile" \
+bash tool/build_macos.sh 1.2.0
 
-# 打包 dmg
-hdiutil create -volname "SSH Tunnal" -srcfolder \
-  "build/macos/Build/Products/Release/SSH Tunnal.app" \
-  -ov -format UDZO dist/ssh-tunnal-macos-v1.2.0.dmg
-
-# 公证
-xcrun notarytool submit dist/ssh-tunnal-macos-v1.2.0.dmg \
-  --apple-id <your@apple.id> --team-id <TEAMID> --password <app-specific-pw> --wait
-xcrun stapler staple dist/ssh-tunnal-macos-v1.2.0.dmg
+# 只做 ad-hoc（本机可用）：不带环境变量运行即可
+bash tool/build_macos.sh
 ```
+
+> 对外分发建议走 Developer ID + 公证；否则每台机器都要手动放行。
+> notarytool profile 用 `xcrun notarytool store-credentials` 创建。
 
 macOS 相关配置：
 
 - `macos/Runner/Configs/AppInfo.xcconfig` —— `PRODUCT_NAME = SSH Tunnal`、
   `PRODUCT_BUNDLE_IDENTIFIER = com.asunalxh.sshTunnal`，按需修改。
-  改 bundle id 会让已有的钥匙串条目与偏好设置失效。
+  改 bundle id 会让已有的偏好设置目录失效。
 - `macos/Runner/Release.entitlements` / `DebugProfile.entitlements` —— 已开启
   `network.client`（SSH 出站）与 `network.server`（本地监听隧道端口）。
   **这两项缺一个应用就完全不可用**：前者建不了 SSH 连接，后者绑不了本地端口。
