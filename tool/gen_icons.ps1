@@ -1,4 +1,4 @@
-# 生成全部平台的应用图标 / 托盘图标。
+﻿# 生成全部平台的应用图标 / 托盘图标。
 #
 # 仅在 Windows 上可跑（依赖 System.Drawing）。产出：
 #   windows/runner/resources/app_icon.ico   exe 与窗口图标（多尺寸 ICO）
@@ -50,6 +50,70 @@ function New-AppIconBitmap([int]$size) {
   $th = $size * 0.105
   Add-Arrow $g ($size * 0.205) ($size * 0.795) ($size * 0.375) $th $white $true
   Add-Arrow $g ($size * 0.205) ($size * 0.795) ($size * 0.625) $th $white $false
+  $g.Dispose()
+  return $bmp
+}
+
+function Get-RoundedRectPath([double]$x, [double]$y, [double]$w, [double]$h, [double]$r) {
+  $d = $r * 2
+  $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+  $p.AddArc([float]$x, [float]$y, [float]$d, [float]$d, 180, 90)
+  $p.AddArc([float]($x + $w - $d), [float]$y, [float]$d, [float]$d, 270, 90)
+  $p.AddArc([float]($x + $w - $d), [float]($y + $h - $d), [float]$d, [float]$d, 0, 90)
+  $p.AddArc([float]$x, [float]($y + $h - $d), [float]$d, [float]$d, 90, 90)
+  $p.CloseFigure()
+  return $p
+}
+
+# macOS 专用：遵循 Big Sur 图标栅格——内容约占画布 80%，四周留透明边距、
+# 使用 macOS 的圆角比例，并带柔和投影。若像 Windows 那样铺满整块画布，
+# 在 Dock / 启动台里会变成一个没有留白的「大方块」。
+function New-MacAppIconBitmap([int]$size) {
+  $bmp = New-Object System.Drawing.Bitmap($size, $size)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.SmoothingMode = 'AntiAlias'
+  $g.PixelOffsetMode = 'HighQuality'
+  $g.InterpolationMode = 'HighQualityBicubic'
+
+  $inset = [double]$size * 0.098
+  $side = $size - 2 * $inset
+  $radius = $side * 0.2237
+
+  # 柔和投影：在 1/8 小画布上画黑色圆角块再放大回来，近似高斯模糊。
+  $scale = 8
+  $sw = [int][Math]::Ceiling($size / $scale)
+  $shadow = New-Object System.Drawing.Bitmap($sw, $sw)
+  $sg = [System.Drawing.Graphics]::FromImage($shadow)
+  $sg.SmoothingMode = 'AntiAlias'
+  $sInset = $inset / $scale
+  $sSide = $side / $scale
+  $sRadius = $radius / $scale
+  $sOffset = $size * 0.014 / $scale
+  $shadowPath = Get-RoundedRectPath $sInset ($sInset + $sOffset) $sSide $sSide $sRadius
+  $sg.FillPath((New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(80, 0, 0, 0))), $shadowPath)
+  $sg.Dispose()
+  $grow = $size * 0.012
+  $dx = -$grow
+  $dw = $size + 2 * $grow
+  $g.DrawImage($shadow, (New-Object System.Drawing.RectangleF($dx, $dx, $dw, $dw)))
+  $shadow.Dispose()
+
+  # 圆角渐变底
+  $path = Get-RoundedRectPath $inset $inset $side $side $radius
+  $c1 = [System.Drawing.Color]::FromArgb(255, 99, 91, 255)
+  $c2 = [System.Drawing.Color]::FromArgb(255, 12, 190, 214)
+  $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+    (New-Object System.Drawing.RectangleF($inset, $inset, $side, $side)), $c1, $c2, 45.0)
+  $g.FillPath($brush, $path)
+
+  # 双向箭头：按内容区定位，比例与 Windows 版一致
+  $white = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+  $th = $side * 0.1306
+  $x1 = $inset + $side * 0.1331
+  $x2 = $inset + $side * 0.8669
+  Add-Arrow $g $x1 $x2 ($inset + $side * 0.3445) $th $white $true
+  Add-Arrow $g $x1 $x2 ($inset + $side * 0.6555) $th $white $false
+
   $g.Dispose()
   return $bmp
 }
@@ -109,9 +173,10 @@ $trayPng.Save("$root\assets\tray.png", [System.Drawing.Imaging.ImageFormat]::Png
 $trayPng.Dispose()
 
 # macOS AppIcon.appiconset（Contents.json 里引用的 7 个尺寸）
+# 用带留白/投影的 macOS 专用画法，避免在 Dock 里显示成大方块。
 $macIcons = "$root\macos\Runner\Assets.xcassets\AppIcon.appiconset"
 foreach ($s in @(16, 32, 64, 128, 256, 512, 1024)) {
-  $bmp = New-AppIconBitmap $s
+  $bmp = New-MacAppIconBitmap $s
   $bmp.Save("$macIcons\app_icon_$s.png", [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
 }
