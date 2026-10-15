@@ -137,7 +137,7 @@ Remove-Item dist -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "$rel\*" $stage -Recurse -Force
 Copy-Item README.md "$stage\README.md" -Force
-Compress-Archive -Path $stage -DestinationPath "dist\ssh-tunnal-win-x64-v1.2.1.zip" -Force
+Compress-Archive -Path $stage -DestinationPath "dist\ssh-tunnal-win-x64-v1.3.0.zip" -Force
 ```
 
 产物约 12 MB（解压后约 29 MB），绿色免安装：解压后直接运行
@@ -163,7 +163,7 @@ flutter pub get
 
 # 编译 + 签名 + 打包 zip/dmg（脚本会自动取 pubspec 版本号）
 bash tool/build_macos.sh
-# 也可指定版本： bash tool/build_macos.sh 1.2.1
+# 也可指定版本： bash tool/build_macos.sh 1.3.0
 ```
 
 脚本产出（`dist/`）：
@@ -186,7 +186,7 @@ bash tool/build_macos.sh
 # 正式签名 + 公证（替换成自己的证书名与 notarytool profile）
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="my-notary-profile" \
-bash tool/build_macos.sh 1.2.1
+bash tool/build_macos.sh 1.3.0
 
 # 只做 ad-hoc（本机可用）：不带环境变量运行即可
 bash tool/build_macos.sh
