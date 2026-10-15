@@ -112,7 +112,8 @@ jobs:
 
   release:
     name: publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # 只要 windows 成功就发布；macOS 失败时不至于一个 release 都没有。
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success' }}
     needs: [windows, macos]
     runs-on: ubuntu-latest
     steps:
