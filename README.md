@@ -38,21 +38,28 @@ lib/
   app.dart                      MaterialApp + 托盘 / 窗口生命周期
   theme.dart                    深色 Material 3 主题
   models.dart                   配置、端口规则、凭据模型
+  version.dart                  应用版本（构建时经 --dart-define 注入）
   data/store.dart               持久化（SharedPreferences + 本地凭据文件）
   core/
     remote_scanner.dart         扫描命令 + ss/netstat/lsof 输出解析
     ssh_session.dart            SSH 连接、扫描、隧道运行时、自动重连
+    updater.dart                检查 GitHub Release / 下载并启动安装包
     autostart.dart              开机自启与平台判断
   state/controller.dart         应用级状态（配置列表、全局开关）
   ui/
     home_page.dart              连接列表
     detail_page.dart            单条连接的隧道详情
-    settings_page.dart          设置（独立页面：主题 / 启动 / 端口）
+    settings_page.dart          设置（主题 / 启动 / 端口 / 更新）
     profile_sheet.dart          新建 / 编辑连接
     widgets.dart                动画组件（呼吸状态点、玻璃卡片、交错入场、渐变头像）
 test/
   remote_scanner_test.dart      端口扫描解析单元测试
   ui_smoke_test.dart            首页 / 详情页 / 设置页 / 主题渲染测试
+tool/
+  build_windows.ps1             Windows 编译 + zip + Inno Setup 安装包
+  installer.iss                 Inno Setup 安装包脚本
+  build_macos.sh                macOS 编译 + 签名 + zip/dmg
+  gen_icons.ps1                 各平台图标 / 托盘图标生成
 assets/tray.png, tray.ico       托盘图标
 ```
 
@@ -120,32 +127,47 @@ Flutter SDK 已解压在 `./flutter`，直接用该路径下的可执行文件�
 
 ## 打包 Windows 程序
 
+推荐直接用脚本：它会编译、打绿色 zip，并在安装了 Inno Setup 时生成安装包。
+
 ```powershell
-# 1. 生成图标（已生成过，改图标时才需要；仅 Windows 可跑）
-#    windows/runner/resources/app_icon.ico —— exe 与窗口图标
-#    assets/tray.ico / tray.png            —— 托盘图标
-#    macos/.../AppIcon.appiconset/*.png    —— macOS 应用图标
+# 生成图标（改动图标时才需要）
 pwsh -File tool/gen_icons.ps1
 
-# 2. 编译 release
-.\flutter\bin\flutter.bat build windows --release
-
-# 3. 组装分发目录并打 zip
-$rel = "build\windows\x64\runner\Release"
-$stage = "dist\ssh-tunnal-win-x64"
-Remove-Item dist -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Copy-Item "$rel\*" $stage -Recurse -Force
-Copy-Item README.md "$stage\README.md" -Force
-Compress-Archive -Path $stage -DestinationPath "dist\ssh-tunnal-win-x64-v1.3.0.zip" -Force
+# 编译 + 打 zip + 生成安装包（版本号取 pubspec.yaml，可 -Version 覆盖）
+pwsh -File tool\build_windows.ps1
 ```
 
-产物约 12 MB（解压后约 29 MB），绿色免安装：解压后直接运行
-`ssh-tunnal-win-x64\ssh_tunnal.exe`。整个目录必须一起分发，
-`data\` 与各 `*_plugin.dll` 缺一不可。
+产物（`dist\`）：
 
-需要开始菜单 / 卸载项时，可自行用 Inno Setup 或 NSIS 包一层，
-把 `dist\ssh-tunnal-win-x64` 整个目录作为安装内容即可。
+- `ssh-tunnal-win-x64-v<版本>.zip` —— 绿色免安装包，解压后运行
+  `ssh-tunnal-win-x64\ssh_tunnal.exe`
+- `ssh-tunnal-setup-win-x64-v<版本>.exe` —— Inno Setup 安装包（开始菜单 /
+  桌面快捷方式 / 卸载项），默认装到当前用户目录，无需管理员权限
+
+> 安装包需要 Inno Setup：未安装时脚本会跳过安装包步骤。
+> 下载：https://jrsoftware.org/isdl.php（CI 上用 `choco install innosetup`）。
+> 编译脚本在 `tool/installer.iss`。
+
+手工等价步骤：
+
+```powershell
+.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.4.0
+# 绿色目录 + zip 见 tool\build_windows.ps1
+# 安装包：ISCC.exe /DMyAppVersion=1.4.0 tool\installer.iss
+```
+
+绿色包解压后约 29 MB，整个目录必须一起分发，`data\` 与各 `*_plugin.dll`
+缺一不可。
+
+## 应用内检查更新
+
+设置页「更新」区块可以：
+- 「检查更新」：读取 GitHub Release 最新版本并和当前版本比较；
+- 「下载并安装」：把对应平台的安装包（Windows `.exe` / macOS `.dmg`）下载到
+  临时目录后拉起安装。
+
+仓库为私有时，匿名 API 会返回 404，需要在同区块「设置 Token」里填一个具备
+repo 读取权限的 GitHub Token；公开仓库可留空。
 
 ## 打包 macOS 程序
 
@@ -163,7 +185,7 @@ flutter pub get
 
 # 编译 + 签名 + 打包 zip/dmg（脚本会自动取 pubspec 版本号）
 bash tool/build_macos.sh
-# 也可指定版本： bash tool/build_macos.sh 1.3.0
+# 也可指定版本： bash tool/build_macos.sh 1.4.0
 ```
 
 脚本产出（`dist/`）：
@@ -186,7 +208,7 @@ bash tool/build_macos.sh
 # 正式签名 + 公证（替换成自己的证书名与 notarytool profile）
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="my-notary-profile" \
-bash tool/build_macos.sh 1.3.0
+bash tool/build_macos.sh 1.4.0
 
 # 只做 ad-hoc（本机可用）：不带环境变量运行即可
 bash tool/build_macos.sh
