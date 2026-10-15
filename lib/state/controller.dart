@@ -24,6 +24,7 @@ class AppController extends ChangeNotifier {
   bool minimizeToTray = true;
   ThemeMode themeMode = ThemeMode.system;
   Set<int> defaultOffPorts = <int>{22};
+  String updateToken = '';
 
   Future<void> init() async {
     autostart = store.autostart;
@@ -39,6 +40,7 @@ class AppController extends ChangeNotifier {
     minimizeToTray = store.minimizeToTray;
     themeMode = store.themeMode;
     defaultOffPorts = store.defaultOffPorts;
+    updateToken = store.updateToken;
 
     for (final profile in store.loadProfiles()) {
       _attach(profile);
@@ -195,6 +197,12 @@ class AppController extends ChangeNotifier {
     for (final session in sessions) {
       session.defaultOffPorts = defaultOffPorts;
     }
+    notifyListeners();
+  }
+
+  Future<void> setUpdateToken(String value) async {
+    updateToken = value.trim();
+    await store.setUpdateToken(updateToken);
     notifyListeners();
   }
 

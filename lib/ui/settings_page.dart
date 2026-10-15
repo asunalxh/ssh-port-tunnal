@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/autostart.dart';
+import '../core/updater.dart';
 import '../state/controller.dart';
 import '../theme.dart';
+import '../version.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
@@ -20,6 +22,7 @@ class SettingsPage extends StatelessWidget {
           _Section(title: '启动', child: _startup(context, controller)),
           _Section(title: '端口', child: _ports(context, controller)),
           _Section(title: '连接', child: _connections(context, controller)),
+          _Section(title: '更新', child: _UpdateTile(controller: controller)),
           _Section(title: '关于', child: _about(context)),
         ],
       ),
@@ -247,6 +250,227 @@ class SettingsPage extends StatelessWidget {
       ),
       value: value,
       onChanged: onChanged,
+    );
+  }
+}
+
+class _UpdateTile extends StatefulWidget {
+  const _UpdateTile({required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<_UpdateTile> createState() => _UpdateTileState();
+}
+
+class _UpdateTileState extends State<_UpdateTile> {
+  bool _busy = false;
+  double? _progress;
+  String? _status;
+  bool _error = false;
+  UpdateInfo? _info;
+  ReleaseAsset? _asset;
+
+  Updater get _updater => Updater(token: widget.controller.updateToken);
+
+  Future<void> _check() async {
+    setState(() {
+      _busy = true;
+      _error = false;
+      _status = null;
+      _info = null;
+      _asset = null;
+    });
+    try {
+      final info = await _updater.check();
+      if (!mounted) return;
+      if (info == null) {
+        setState(() {
+          _busy = false;
+          _status = '没有找到可用的版本信息';
+        });
+        return;
+      }
+      if (_updater.isNewer(info.version)) {
+        final asset = _updater.pickAsset(info);
+        setState(() {
+          _busy = false;
+          _info = info;
+          _asset = asset;
+          _status = asset == null
+              ? '发现新版本 v${info.version}，但没有适用于当前平台的安装包'
+              : '发现新版本 v${info.version}';
+        });
+      } else {
+        setState(() {
+          _busy = false;
+          _status = '已是最新版本（v$kAppVersion）';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = true;
+        _status = e.toString();
+      });
+    }
+  }
+
+  Future<void> _downloadAndInstall() async {
+    final asset = _asset;
+    if (asset == null) return;
+    setState(() {
+      _busy = true;
+      _error = false;
+      _progress = 0;
+      _status = '正在下载 ${asset.name}…';
+    });
+    try {
+      final file = await _updater.download(
+        asset,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() {
+            _progress = total > 0
+                ? (received / total).clamp(0, 1).toDouble()
+                : null;
+          });
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _progress = null;
+        _status = '下载完成，正在启动安装程序…';
+      });
+      await _updater.launchInstaller(file);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _status = '已启动安装程序，请按提示完成安装。';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _progress = null;
+        _error = true;
+        _status = e.toString();
+      });
+    }
+  }
+
+  Future<void> _editToken() async {
+    final controller = TextEditingController(
+      text: widget.controller.updateToken,
+    );
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('GitHub Token'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '公开仓库可留空。私有仓库需要填一个具备 repo 读取权限的 token。',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              obscureText: true,
+              decoration: const InputDecoration(hintText: 'ghp_... 或 github_pat_...'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (value == null) return;
+    await widget.controller.setUpdateToken(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final hasToken = widget.controller.updateToken.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '当前版本 v$kAppVersion',
+          style: TextStyle(fontSize: 14, color: p.text),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          hasToken ? '已配置 GitHub Token。' : '公开仓库可直接检查；私有仓库需先设置 Token。',
+          style: TextStyle(fontSize: 12, color: p.textDim),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _busy ? null : _check,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('检查更新'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _busy ? null : _editToken,
+                icon: const Icon(Icons.key_rounded, size: 18),
+                label: Text(hasToken ? '修改 Token' : '设置 Token'),
+              ),
+            ),
+          ],
+        ),
+        if (_info != null && _asset != null) ...[
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _busy ? null : _downloadAndInstall,
+              icon: const Icon(Icons.download_rounded, size: 18),
+              label: Text('下载并安装 v${_info!.version}'),
+            ),
+          ),
+        ],
+        if (_progress != null) ...[
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: _progress,
+              minHeight: 6,
+              backgroundColor: p.surfaceHigh,
+            ),
+          ),
+        ],
+        if (_status != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            _status!,
+            style: TextStyle(
+              fontSize: 12,
+              color: _error ? p.danger : p.textDim,
+              height: 1.5,
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
