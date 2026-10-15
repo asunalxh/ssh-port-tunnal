@@ -34,7 +34,7 @@ if [[ ! -d "macos" ]]; then
 fi
 
 echo "==> 构建 macOS release（v${VERSION}, ${ARCH}）"
-flutter build macos --release
+flutter build macos --release --dart-define=APP_VERSION="$VERSION"
 
 if [[ ! -d "$APP" ]]; then
   echo "未找到产物：$APP" >&2
