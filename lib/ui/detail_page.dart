@@ -134,19 +134,27 @@ class DetailPage extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 10),
+        // 上传/下载随流量每秒变化，只让这两个胶囊重建，
+        // 不要带动整页（含全部端口卡片）重绘。
         Expanded(
-          child: StatPill(
-            label: '上传',
-            value: formatBytes(session.bytesUp),
-            color: p.brand,
+          child: ValueListenableBuilder<int>(
+            valueListenable: session.traffic,
+            builder: (context, _, __) => StatPill(
+              label: '上传',
+              value: formatBytes(session.bytesUp),
+              color: p.brand,
+            ),
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: StatPill(
-            label: '下载',
-            value: formatBytes(session.bytesDown),
-            color: p.accent,
+          child: ValueListenableBuilder<int>(
+            valueListenable: session.traffic,
+            builder: (context, _, __) => StatPill(
+              label: '下载',
+              value: formatBytes(session.bytesDown),
+              color: p.accent,
+            ),
           ),
         ),
       ],
@@ -404,16 +412,19 @@ class _TunnelTile extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 3),
-                Text(
-                  tunnel.error ??
-                      (active
-                          ? '${tunnel.connections} 次连接 · ↑${formatBytes(tunnel.bytesUp)} ↓${formatBytes(tunnel.bytesDown)}'
-                          : (tunnel.enabled ? '等待启动' : '已关闭')),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: tunnel.error != null ? p.danger : p.textDim,
+                ValueListenableBuilder<int>(
+                  valueListenable: session.traffic,
+                  builder: (context, _, __) => Text(
+                    tunnel.error ??
+                        (active
+                            ? '${tunnel.connections} 次连接 · ↑${formatBytes(tunnel.bytesUp)} ↓${formatBytes(tunnel.bytesDown)}'
+                            : (tunnel.enabled ? '等待启动' : '已关闭')),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: tunnel.error != null ? p.danger : p.textDim,
+                    ),
                   ),
                 ),
               ],

@@ -205,6 +205,11 @@ class SshSession extends ChangeNotifier {
   DateTime? lastScanAt;
   final List<TunnelRuntime> tunnels = <TunnelRuntime>[];
 
+  /// 纯流量/连接数变化的通知。与 [notifyListeners]（结构变化：状态、
+  /// 端口增删、开关）分开，避免传输数据时把整个列表每秒重建一遍。
+  /// 只有展示实时计数的小组件订阅它。
+  final ValueNotifier<int> traffic = ValueNotifier<int>(0);
+
   /// 新发现端口默认不转发的列表（由设置页维护），只影响后续扫描出的新端口。
   Set<int> defaultOffPorts = <int>{};
 
@@ -218,6 +223,9 @@ class SshSession extends ChangeNotifier {
   bool _hostKeyRejected = false;
   int _lastTickUp = 0;
   int _lastTickDown = 0;
+  int _lastTickConns = 0;
+  int _lastTickErrors = 0;
+  int _trafficTick = 0;
 
   bool get isOnline => state == LinkState.online;
   bool get isBusy =>
@@ -567,18 +575,34 @@ class SshSession extends ChangeNotifier {
     _ticker?.cancel();
     _lastTickUp = bytesUp;
     _lastTickDown = bytesDown;
+    _lastTickConns = _totalConnections;
+    _lastTickErrors = _errorTunnels;
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_disposed || !isOnline) return;
       final up = bytesUp;
       final down = bytesDown;
-      // 空闲时不再每秒通知一次：否则整个列表每秒重建，笔记本上会明显卡顿。
-      // 只有流量计数真正变化时才刷新。
-      if (up == _lastTickUp && down == _lastTickDown) return;
+      final conns = _totalConnections;
+      final errors = _errorTunnels;
+      if (up == _lastTickUp &&
+          down == _lastTickDown &&
+          conns == _lastTickConns &&
+          errors == _lastTickErrors) {
+        return;
+      }
       _lastTickUp = up;
       _lastTickDown = down;
-      _notify();
+      _lastTickConns = conns;
+      _lastTickErrors = errors;
+      // 只通知「实时计数」订阅者，不触发整棵界面重建。
+      _trafficTick++;
+      traffic.value = _trafficTick;
     });
   }
+
+  int get _totalConnections =>
+      tunnels.fold(0, (sum, t) => sum + t.connections);
+
+  int get _errorTunnels => tunnels.where((t) => t.error != null).length;
 
   void _setState(LinkState value, [String? msg]) {
     state = value;
@@ -655,6 +679,7 @@ class SshSession extends ChangeNotifier {
     }
     final client = _client;
     if (client != null) unawaited(client.close());
+    traffic.dispose();
     super.dispose();
   }
 }
