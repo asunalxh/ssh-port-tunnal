@@ -315,8 +315,10 @@ class SshSession extends ChangeNotifier {
       _setState(LinkState.scanning);
       try {
         await _scan();
-        await _syncTunnels();
+        // 先切回 online 再同步：_syncTunnels 里 !isOnline 会被当成「停隧道」，
+        // 顺序反了会导致扫描出来的端口一直停在「等待启动」。
         _setState(LinkState.online);
+        await _syncTunnels();
       } catch (e) {
         _setState(LinkState.online, '端口扫描失败：${_describe(e)}');
       }
