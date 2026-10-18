@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
@@ -19,7 +20,11 @@ Future<void> main(List<String> args) async {
   }
 
   // 防止重复启动：已有实例时通知它显示窗口，然后本进程退出。
+  final supportDir = await getApplicationSupportDirectory();
   final primary = await SingleInstance.acquire(
+    lockFile: File(
+      '${supportDir.path}${Platform.pathSeparator}instance.lock',
+    ),
     onShow: () async {
       if (!isDesktop) return;
       await windowManager.show();
