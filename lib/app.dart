@@ -199,7 +199,12 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   void onTrayIconMouseDown() => _showWindow();
 
   @override
-  void onTrayIconRightMouseDown() => trayManager.popUpContextMenu();
+  void onTrayIconRightMouseDown() {
+    // Windows 上 TrackPopupMenu 之前必须先把窗口设为前台，否则点击其它
+    // 地方时菜单不会自动关闭（焦点丢失后仍停留）。
+    // ignore: deprecated_member_use
+    trayManager.popUpContextMenu(bringAppToFront: true);
+  }
 
   @override
   void onTrayMenuItemClick(MenuItem menuItem) {
