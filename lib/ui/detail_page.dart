@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -305,18 +307,38 @@ class DetailPage extends StatelessWidget {
     }
 
     return [
-      for (var i = 0; i < session.tunnels.length; i++)
-        StaggeredItem(
-          key: ValueKey(session.tunnels[i].remotePort),
-          index: i,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: _TunnelTile(
-              tunnel: session.tunnels[i],
-              session: session,
-            ),
-          ),
-        ),
+      LayoutBuilder(
+        builder: (context, constraints) {
+          const spacing = 10.0;
+          const minTileWidth = 300.0;
+          final maxWidth = constraints.maxWidth;
+          var columns =
+              ((maxWidth + spacing) / (minTileWidth + spacing)).floor();
+          if (columns < 1) columns = 1;
+          if (columns > 3) columns = 3;
+          // 减去极小值，避免浮点误差让最后一列被 Wrap 挤到下一行。
+          final tileWidth =
+              (maxWidth - spacing * (columns - 1)) / columns - 0.01;
+          return Wrap(
+            spacing: spacing,
+            runSpacing: spacing,
+            children: [
+              for (var i = 0; i < session.tunnels.length; i++)
+                SizedBox(
+                  width: tileWidth,
+                  child: StaggeredItem(
+                    key: ValueKey(session.tunnels[i].remotePort),
+                    index: i,
+                    child: _TunnelTile(
+                      tunnel: session.tunnels[i],
+                      session: session,
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
     ];
   }
 }
@@ -430,6 +452,18 @@ class _TunnelTile extends StatelessWidget {
               ],
             ),
           ),
+          IconButton(
+            tooltip: '在浏览器打开 http://127.0.0.1:${tunnel.localPort}',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            icon: Icon(
+              Icons.open_in_new_rounded,
+              size: 18,
+              color: active ? p.accent : p.textDim.withValues(alpha: 0.4),
+            ),
+            onPressed: active ? () => _openInBrowser(context) : null,
+          ),
           Switch(
             value: tunnel.enabled,
             onChanged: (value) => session.togglePort(tunnel.remotePort, value),
@@ -449,6 +483,33 @@ class _TunnelTile extends StatelessWidget {
           content: Text('已复制 127.0.0.1:${tunnel.localPort}'),
           duration: const Duration(milliseconds: 1200),
         ),
+      );
+    }
+  }
+
+  /// 用系统默认浏览器打开该端口的本机地址。
+  Future<void> _openInBrowser(BuildContext context) async {
+    final url = 'http://127.0.0.1:${tunnel.localPort}';
+    var opened = false;
+    try {
+      if (Platform.isWindows) {
+        // 空标题参数避免 start 把 URL 当成窗口标题。
+        await Process.start('cmd', <String>['/c', 'start', '', url],
+            mode: ProcessStartMode.detached);
+        opened = true;
+      } else if (Platform.isMacOS) {
+        await Process.start('open', <String>[url]);
+        opened = true;
+      } else if (Platform.isLinux) {
+        await Process.start('xdg-open', <String>[url]);
+        opened = true;
+      }
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('无法打开 $url')),
       );
     }
   }
