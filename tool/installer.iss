@@ -31,8 +31,8 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed=x64
+ArchitecturesInstallIn64BitMode=x64
 ; 默认装到当前用户（无需管理员、不弹 UAC），也允许用户选择为所有用户安装。
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
