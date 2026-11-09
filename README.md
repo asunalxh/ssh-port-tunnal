@@ -151,9 +151,9 @@ pwsh -File tool\build_windows.ps1
 手工等价步骤：
 
 ```powershell
-.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.7.1
+.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.7.2
 # 绿色目录 + zip 见 tool\build_windows.ps1
-# 安装包：ISCC.exe /DMyAppVersion=1.7.1 tool\installer.iss
+# 安装包：ISCC.exe /DMyAppVersion=1.7.2 tool\installer.iss
 ```
 
 绿色包解压后约 29 MB，整个目录必须一起分发，`data\` 与各 `*_plugin.dll`
@@ -185,7 +185,7 @@ flutter pub get
 
 # 编译 + 签名 + 打包 zip/dmg（脚本会自动取 pubspec 版本号）
 bash tool/build_macos.sh
-# 也可指定版本： bash tool/build_macos.sh 1.7.1
+# 也可指定版本： bash tool/build_macos.sh 1.7.2
 ```
 
 脚本产出（`dist/`）：
@@ -208,7 +208,7 @@ bash tool/build_macos.sh
 # 正式签名 + 公证（替换成自己的证书名与 notarytool profile）
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="my-notary-profile" \
-bash tool/build_macos.sh 1.7.1
+bash tool/build_macos.sh 1.7.2
 
 # 只做 ad-hoc（本机可用）：不带环境变量运行即可
 bash tool/build_macos.sh
