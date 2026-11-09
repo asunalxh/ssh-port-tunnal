@@ -24,6 +24,12 @@ const WindowOptions kWindowOptions = WindowOptions(
   titleBarStyle: TitleBarStyle.normal,
 );
 
+/// 窗口是否处于前台/可见。
+///
+/// 失焦或最小化时把 [TickerMode] 关掉，暂停所有动画（状态点呼吸等），
+/// 降低笔记本上的 CPU/电量消耗，回到前台自动恢复。
+final ValueNotifier<bool> appActive = ValueNotifier<bool>(true);
+
 class SshTunnalApp extends StatelessWidget {
   const SshTunnalApp({super.key, required this.controller});
 
@@ -38,13 +44,20 @@ class SshTunnalApp extends StatelessWidget {
     return ChangeNotifierProvider<AppController>.value(
       value: controller,
       child: Consumer<AppController>(
-        builder: (context, state, _) => MaterialApp(
-          title: 'SSH Tunnal',
-          debugShowCheckedModeBanner: false,
-          theme: _light,
-          darkTheme: _dark,
-          themeMode: state.themeMode,
-          home: const _Shell(),
+        builder: (context, state, _) => ValueListenableBuilder<bool>(
+          valueListenable: appActive,
+          builder: (context, active, child) => TickerMode(
+            enabled: active,
+            child: child!,
+          ),
+          child: MaterialApp(
+            title: 'SSH Tunnal',
+            debugShowCheckedModeBanner: false,
+            theme: _light,
+            darkTheme: _dark,
+            themeMode: state.themeMode,
+            home: const _Shell(),
+          ),
         ),
       ),
     );
@@ -223,15 +236,33 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   @override
   void onWindowClose() {
     if (_controller.minimizeToTray) {
+      _setActive(false);
       windowManager.hide();
     } else {
       _exit();
     }
   }
 
+  @override
+  void onWindowFocus() => _setActive(true);
+
+  @override
+  void onWindowBlur() => _setActive(false);
+
+  @override
+  void onWindowMinimize() => _setActive(false);
+
+  @override
+  void onWindowRestore() => _setActive(true);
+
+  void _setActive(bool value) {
+    if (appActive.value != value) appActive.value = value;
+  }
+
   Future<void> _showWindow() async {
     await windowManager.show();
     await windowManager.focus();
+    _setActive(true);
   }
 
   Future<void> _exit() async {

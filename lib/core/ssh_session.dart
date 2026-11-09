@@ -225,6 +225,8 @@ class SshSession extends ChangeNotifier {
   bool _disposed = false;
   bool _hostKeyRejected = false;
   DateTime? _lastActivityAt;
+  DateTime? _lastPingAt;
+  bool _pingInFlight = false;
   int _lastTickUp = 0;
   int _lastTickDown = 0;
   int _lastTickConns = 0;
@@ -298,7 +300,10 @@ class SshSession extends ChangeNotifier {
           if (!ok) _hostKeyRejected = true;
           return ok;
         },
-        keepAliveInterval: const Duration(seconds: 15),
+        // 关闭库自带的 keepalive，改由下面的心跳做「带超时的」健康检查：
+        // 库的 keepalive 只发 ping 不检测回包，笔记本睡眠/唤醒后连接已死
+        // 也不会主动发现，表现为「一直显示已连接但实际断流」。
+        keepAliveInterval: null,
         handshakeTimeout: const Duration(seconds: 15),
         authTimeout: const Duration(seconds: 20),
       );
@@ -420,7 +425,8 @@ class SshSession extends ChangeNotifier {
     _client = null;
     if (client != null) {
       try {
-        await client.close();
+        // 死连接上 close 可能迟迟不返回，加超时避免卡住重连流程。
+        await client.close().timeout(const Duration(seconds: 5));
       } catch (_) {}
     }
   }
@@ -602,6 +608,8 @@ class SshSession extends ChangeNotifier {
     _lastTickConns = _totalConnections;
     _lastTickErrors = _errorTunnels;
     _lastActivityAt = DateTime.now();
+    _lastPingAt = null;
+    _pingInFlight = false;
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_disposed || !isOnline) return;
 
@@ -632,9 +640,52 @@ class SshSession extends ChangeNotifier {
         if (DateTime.now().difference(last) >=
             Duration(minutes: idleMinutes)) {
           unawaited(_disconnectIdle());
+          return;
         }
       }
+
+      // 连接健康检查：空闲时定期 ping，超时视为连接已死并重连。
+      _checkAlive();
     });
+  }
+
+  /// 空闲时的存活探测。
+  ///
+  /// 只在最近一段时间没有流量时发 ping，避免在高速传输时因主 isolate 忙、
+  /// 回包延迟而误判。ping 超时说明 TCP 连接实际已断（常见于笔记本睡眠 /
+  /// 唤醒、Wi-Fi 切换），此时强制重连，而不是一直显示「已连接」。
+  void _checkAlive() {
+    final client = _client;
+    if (client == null || _pingInFlight) return;
+    final now = DateTime.now();
+    final last = _lastActivityAt;
+    if (last == null || now.difference(last) < const Duration(seconds: 20)) {
+      return;
+    }
+    final lastPing = _lastPingAt;
+    if (lastPing != null &&
+        now.difference(lastPing) < const Duration(seconds: 25)) {
+      return;
+    }
+    _lastPingAt = now;
+    _pingInFlight = true;
+    client
+        .ping()
+        .timeout(const Duration(seconds: 15))
+        .then((_) {
+          _pingInFlight = false;
+        })
+        .catchError((Object _) {
+          _pingInFlight = false;
+          if (_stopped || _disposed) return;
+          unawaited(_recoverDeadConnection());
+        });
+  }
+
+  Future<void> _recoverDeadConnection() async {
+    if (_stopped || _disposed) return;
+    await _teardownClient();
+    _scheduleRetry('连接无响应，正在重连');
   }
 
   Future<void> _disconnectIdle() async {

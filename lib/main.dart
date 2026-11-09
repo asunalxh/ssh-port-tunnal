@@ -48,6 +48,10 @@ Future<void> main(List<String> args) async {
         await windowManager.focus();
       }
     });
+    if (headless) {
+      // 无界面运行：暂停动画 ticker，减少后台占用。
+      appActive.value = false;
+    }
   }
 
   await controller.init();
