@@ -238,15 +238,41 @@ class SettingsPage extends StatelessWidget {
         DropdownButtonFormField<int>(
           initialValue: current,
           isDense: true,
-          decoration: const InputDecoration(
+          // 菜单弹层背景/文字/箭头都显式取 AppPalette，否则深色主题下
+          // 会退回 Material 默认的浅色菜单。
+          dropdownColor: p.surfaceHigh,
+          borderRadius: BorderRadius.circular(12),
+          iconEnabledColor: p.textDim,
+          style: TextStyle(fontSize: 14, color: p.text),
+          decoration: InputDecoration(
             labelText: '空闲自动断开',
-            border: OutlineInputBorder(),
+            labelStyle: TextStyle(color: p.textDim),
+            floatingLabelStyle: TextStyle(color: p.brand),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: p.outline),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: p.brand, width: 1.4),
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: p.outline),
+            ),
           ),
           items: [
             for (final minutes in options)
               DropdownMenuItem<int>(
                 value: minutes,
-                child: Text(minutes == 0 ? '关闭' : '$minutes 分钟'),
+                child: Text(
+                  minutes == 0 ? '关闭' : '$minutes 分钟',
+                  style: TextStyle(color: p.text),
+                ),
               ),
           ],
           onChanged: (value) {
