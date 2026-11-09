@@ -40,8 +40,10 @@ Write-Host "已生成 $zip"
 
 $iscc = @(
   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-  "C:\Program Files\Inno Setup 6\ISCC.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
+  "C:\Program Files\Inno Setup 6\ISCC.exe",
+  "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+  "$env:LOCALAPPDATA\Programs\InnoSetup\ISCC.exe"
+) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
 if ($iscc) {
   & $iscc "/DMyAppVersion=$Version" "tool\installer.iss"
