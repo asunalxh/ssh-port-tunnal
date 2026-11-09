@@ -236,7 +236,31 @@ class _Engine {
 
   // ------------------------------------------------------------------ 消息
 
+  /// 命令串行队列：connect / disconnect 等会改连接状态的操作必须一个执行
+  /// 完再执行下一个，否则快速「断开→重连」时，旧的 teardown 可能在新连接
+  /// 建立后才跑完，把新连接一并拆掉（表现为显示已连接但实际不可用）。
+  Future<void> _queue = Future<void>.value();
+
   void handle(Map<String, dynamic> msg) {
+    final cmd = msg['cmd'];
+    // 主机指纹回包必须立即处理：connect 正阻塞等待它，排队会死锁。
+    if (cmd == 'hostkeyResult') {
+      final id = (msg['id'] as num).toInt();
+      _pendingHostKey.remove(id)?.complete(msg['ok'] as bool? ?? false);
+      return;
+    }
+    // 断开请求先置 _stopped，让正在进行的 connect/scan 在下一个 await
+    // 返回后尽快中止，而不是傻等它跑完再处理断开。
+    if (cmd == 'disconnect') {
+      _stopped = true;
+      _retry?.cancel();
+    }
+    _queue = _queue
+        .then((_) => _handleCommand(msg))
+        .catchError((Object _) {});
+  }
+
+  Future<void> _handleCommand(Map<String, dynamic> msg) async {
     switch (msg['cmd']) {
       case 'init':
         _applyProfile((msg['profile'] as Map).cast<String, dynamic>());
@@ -247,32 +271,29 @@ class _Engine {
         _secrets = SshSecrets.fromJson(
           (msg['secrets'] as Map? ?? const {}).cast<String, dynamic>(),
         );
-        unawaited(connect());
+        await connect();
       case 'disconnect':
-        unawaited(disconnect());
+        await disconnect();
       case 'rescan':
-        unawaited(rescan());
+        await rescan();
       case 'toggle':
-        unawaited(toggle(
+        await toggle(
           (msg['port'] as num).toInt(),
           msg['enabled'] as bool? ?? false,
-        ));
+        );
       case 'setLocalPort':
-        unawaited(setLocalPort(
+        await setLocalPort(
           (msg['port'] as num).toInt(),
           (msg['localPort'] as num?)?.toInt(),
-        ));
+        );
       case 'setAll':
-        unawaited(setAll(msg['enabled'] as bool? ?? false));
+        await setAll(msg['enabled'] as bool? ?? false);
       case 'refresh':
-        unawaited(refresh((msg['profile'] as Map).cast<String, dynamic>()));
+        await refresh((msg['profile'] as Map).cast<String, dynamic>());
       case 'config':
         _applyConfig(msg);
-      case 'hostkeyResult':
-        final id = (msg['id'] as num).toInt();
-        _pendingHostKey.remove(id)?.complete(msg['ok'] as bool? ?? false);
       case 'dispose':
-        unawaited(dispose());
+        await dispose();
     }
   }
 
@@ -380,6 +401,13 @@ class _Engine {
         profile.port,
         timeout: const Duration(seconds: 15),
       );
+      // 期间用户点了断开：不要再继续建连。
+      if (_stopped) {
+        try {
+          await socket.close();
+        } catch (_) {}
+        return;
+      }
 
       List<SSHIdentity>? identities;
       if (profile.authMode == AuthMode.key) {
@@ -408,18 +436,24 @@ class _Engine {
 
       _client = client;
       await client.authenticated;
+      if (_stopped) {
+        await _teardown();
+        return;
+      }
       _connected = true;
       _attempt = 0;
 
       // 先用上次已知端口恢复隧道，再扫描刷新。
       _setState('online');
       await _syncTunnels();
+      if (_stopped) return;
       _startTicker();
       unawaited(_watch(client));
 
       _setState('scanning');
       try {
         await _scan();
+        if (_stopped) return;
         _setState('online');
         await _syncTunnels();
       } catch (e) {
@@ -553,8 +587,17 @@ class _Engine {
       await client.done;
     } catch (_) {}
     if (_stopped || _disposed || _client != client) return;
-    await _teardown();
-    _scheduleRetry('连接已断开');
+    // 串行化：避免与并发的 connect/disconnect 互相拆台。
+    _enqueue(() async {
+      if (_stopped || _disposed || _client != client) return;
+      await _teardown();
+      _scheduleRetry('连接已断开');
+    });
+  }
+
+  /// 把异步恢复动作追加到命令队列末尾。
+  void _enqueue(Future<void> Function() action) {
+    _queue = _queue.then((_) => action()).catchError((Object _) {});
   }
 
   Future<void> _teardown() async {
@@ -731,7 +774,7 @@ class _Engine {
       if (idleMinutes > 0 &&
           last != null &&
           DateTime.now().difference(last) >= Duration(minutes: idleMinutes)) {
-        unawaited(_idleDisconnect());
+        _enqueue(_idleDisconnect);
         return;
       }
 
@@ -763,7 +806,7 @@ class _Engine {
         .catchError((Object _) {
           _pingInFlight = false;
           if (_stopped || _disposed) return;
-          unawaited(_recoverDeadConnection());
+          _enqueue(_recoverDeadConnection);
         });
   }
 
@@ -799,7 +842,7 @@ class _Engine {
     final seconds = delays[(_attempt - 1).clamp(0, delays.length - 1)];
     _retry?.cancel();
     _retry = Timer(Duration(seconds: seconds), () {
-      if (!_stopped && !_disposed) connect();
+      if (!_stopped && !_disposed) _enqueue(connect);
     });
     _setState('retrying', '$reason · $seconds 秒后重连');
   }

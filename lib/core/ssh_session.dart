@@ -138,7 +138,13 @@ class SshSession extends ChangeNotifier {
       return;
     }
 
-    await _ensureEngine();
+    try {
+      await _ensureEngine();
+    } catch (e) {
+      _spawn = null;
+      _setState(LinkState.error, '后台引擎启动失败：$e');
+      return;
+    }
     // 每次连接前同步最新配置，避免编辑过后引擎仍用旧规则。
     _send(<String, dynamic>{'cmd': 'refresh', 'profile': profile.toJson()});
     _send(<String, dynamic>{'cmd': 'connect', 'secrets': secrets.toJson()});
