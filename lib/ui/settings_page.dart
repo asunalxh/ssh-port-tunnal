@@ -22,6 +22,7 @@ class SettingsPage extends StatelessWidget {
           _Section(title: '启动', child: _startup(context, controller)),
           _Section(title: '端口', child: _ports(context, controller)),
           _Section(title: '连接', child: _connections(context, controller)),
+          _Section(title: '空闲断开', child: _idle(context, controller)),
           _Section(title: '更新', child: _UpdateTile(controller: controller)),
           _Section(title: '关于', child: _about(context)),
         ],
@@ -214,6 +215,43 @@ class SettingsPage extends StatelessWidget {
             icon: const Icon(Icons.link_off_rounded, size: 19),
             label: const Text('全部断开'),
           ),
+        ),
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------------ 空闲断开
+
+  Widget _idle(BuildContext context, AppController controller) {
+    final p = context.palette;
+    final current = controller.idleTimeoutMinutes;
+    final options = <int>{0, 5, 10, 30, 60, 120, current}.toList()..sort();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '所有转发端口连续没有任何数据达到该时长后，自动断开 SSH 连接，'
+          '且不会自动重连，需要手动再连接。0 表示关闭。',
+          style: TextStyle(fontSize: 12, color: p.textDim, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<int>(
+          initialValue: current,
+          isDense: true,
+          decoration: const InputDecoration(
+            labelText: '空闲自动断开',
+            border: OutlineInputBorder(),
+          ),
+          items: [
+            for (final minutes in options)
+              DropdownMenuItem<int>(
+                value: minutes,
+                child: Text(minutes == 0 ? '关闭' : '$minutes 分钟'),
+              ),
+          ],
+          onChanged: (value) {
+            if (value != null) controller.setIdleTimeoutMinutes(value);
+          },
         ),
       ],
     );

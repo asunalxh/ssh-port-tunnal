@@ -24,6 +24,7 @@ class Store {
   static const String _kThemeMode = 'theme_mode';
   static const String _kDefaultOffPorts = 'default_off_ports';
   static const String _kUpdateToken = 'update_token';
+  static const String _kIdleTimeout = 'idle_timeout_minutes';
   static const String _kSecretsFileName = 'secrets.json';
 
   /// 轻量混淆用的固定密钥（防止文件被直接肉眼读走，不构成加密）。
@@ -190,4 +191,9 @@ class Store {
   String get updateToken => _prefs.getString(_kUpdateToken) ?? '';
   Future<void> setUpdateToken(String value) =>
       _prefs.setString(_kUpdateToken, value.trim());
+
+  /// 连续无数据多少分钟后自动断开连接；0 表示关闭。
+  int get idleTimeoutMinutes => _prefs.getInt(_kIdleTimeout) ?? 0;
+  Future<void> setIdleTimeoutMinutes(int value) =>
+      _prefs.setInt(_kIdleTimeout, value);
 }

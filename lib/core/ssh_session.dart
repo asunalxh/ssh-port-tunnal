@@ -213,6 +213,9 @@ class SshSession extends ChangeNotifier {
   /// 新发现端口默认不转发的列表（由设置页维护），只影响后续扫描出的新端口。
   Set<int> defaultOffPorts = <int>{};
 
+  /// 连续无数据多少分钟后自动断开；0 表示关闭。
+  int idleTimeoutMinutes = 0;
+
   SSHClient? _client;
   SshSecrets _secrets = const SshSecrets();
   Timer? _ticker;
@@ -221,6 +224,7 @@ class SshSession extends ChangeNotifier {
   bool _stopped = true;
   bool _disposed = false;
   bool _hostKeyRejected = false;
+  DateTime? _lastActivityAt;
   int _lastTickUp = 0;
   int _lastTickDown = 0;
   int _lastTickConns = 0;
@@ -350,6 +354,7 @@ class SshSession extends ChangeNotifier {
 
   Future<void> rescan() async {
     if (!isOnline) return;
+    _lastActivityAt = DateTime.now();
     final previous = state;
     _setState(LinkState.scanning);
     try {
@@ -596,26 +601,49 @@ class SshSession extends ChangeNotifier {
     _lastTickDown = bytesDown;
     _lastTickConns = _totalConnections;
     _lastTickErrors = _errorTunnels;
+    _lastActivityAt = DateTime.now();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_disposed || !isOnline) return;
+
       final up = bytesUp;
       final down = bytesDown;
       final conns = _totalConnections;
       final errors = _errorTunnels;
-      if (up == _lastTickUp &&
-          down == _lastTickDown &&
-          conns == _lastTickConns &&
-          errors == _lastTickErrors) {
-        return;
+      final changed = up != _lastTickUp ||
+          down != _lastTickDown ||
+          conns != _lastTickConns ||
+          errors != _lastTickErrors;
+
+      if (changed) {
+        _lastTickUp = up;
+        _lastTickDown = down;
+        _lastTickConns = conns;
+        _lastTickErrors = errors;
+        _lastActivityAt = DateTime.now();
+        // 只通知「实时计数」订阅者，不触发整棵界面重建。
+        _trafficTick++;
+        traffic.value = _trafficTick;
       }
-      _lastTickUp = up;
-      _lastTickDown = down;
-      _lastTickConns = conns;
-      _lastTickErrors = errors;
-      // 只通知「实时计数」订阅者，不触发整棵界面重建。
-      _trafficTick++;
-      traffic.value = _trafficTick;
+
+      // 空闲自动断开：即使没有任何流量也要检查（这正是空闲的场景）。
+      final idleMinutes = idleTimeoutMinutes;
+      final last = _lastActivityAt;
+      if (idleMinutes > 0 && last != null) {
+        if (DateTime.now().difference(last) >=
+            Duration(minutes: idleMinutes)) {
+          unawaited(_disconnectIdle());
+        }
+      }
     });
+  }
+
+  Future<void> _disconnectIdle() async {
+    // disconnect() 会置 _stopped，从而阻止自动重连。
+    final minutes = idleTimeoutMinutes;
+    await disconnect();
+    if (_disposed) return;
+    message = '空闲 $minutes 分钟，已自动断开';
+    _notify();
   }
 
   int get _totalConnections =>

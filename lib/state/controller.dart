@@ -25,6 +25,7 @@ class AppController extends ChangeNotifier {
   ThemeMode themeMode = ThemeMode.system;
   Set<int> defaultOffPorts = <int>{22};
   String updateToken = '';
+  int idleTimeoutMinutes = 0;
 
   Future<void> init() async {
     autostart = store.autostart;
@@ -41,6 +42,7 @@ class AppController extends ChangeNotifier {
     themeMode = store.themeMode;
     defaultOffPorts = store.defaultOffPorts;
     updateToken = store.updateToken;
+    idleTimeoutMinutes = store.idleTimeoutMinutes;
 
     for (final profile in store.loadProfiles()) {
       _attach(profile);
@@ -64,6 +66,7 @@ class AppController extends ChangeNotifier {
     );
     session.addListener(notifyListeners);
     session.defaultOffPorts = defaultOffPorts;
+    session.idleTimeoutMinutes = idleTimeoutMinutes;
     sessions.add(session);
   }
 
@@ -203,6 +206,16 @@ class AppController extends ChangeNotifier {
   Future<void> setUpdateToken(String value) async {
     updateToken = value.trim();
     await store.setUpdateToken(updateToken);
+    notifyListeners();
+  }
+
+  /// 连续无数据多少分钟后自动断开；0 表示关闭。
+  Future<void> setIdleTimeoutMinutes(int value) async {
+    idleTimeoutMinutes = value < 0 ? 0 : value;
+    await store.setIdleTimeoutMinutes(idleTimeoutMinutes);
+    for (final session in sessions) {
+      session.idleTimeoutMinutes = idleTimeoutMinutes;
+    }
     notifyListeners();
   }
 
