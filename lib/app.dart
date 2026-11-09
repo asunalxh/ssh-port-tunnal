@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -266,9 +267,25 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   }
 
   Future<void> _exit() async {
-    await _controller.disconnectAll();
-    await trayManager.destroy();
-    await windowManager.destroy();
+    // 先隐藏窗口给用户即时反馈，再快速收尾；不等后台 SSH 引擎慢慢断开。
+    try {
+      await windowManager.hide();
+    } catch (_) {}
+    for (final session in _controller.sessions) {
+      unawaited(session.disconnect());
+    }
+    try {
+      await trayManager
+          .destroy()
+          .timeout(const Duration(milliseconds: 400));
+    } catch (_) {}
+    try {
+      await windowManager
+          .destroy()
+          .timeout(const Duration(milliseconds: 400));
+    } catch (_) {}
+    // 后台 isolate / socket 随进程退出一起回收。
+    exit(0);
   }
 
   @override
