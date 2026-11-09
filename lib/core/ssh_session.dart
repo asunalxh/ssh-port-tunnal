@@ -100,6 +100,15 @@ class SshSession extends ChangeNotifier {
   int _trafficTick = 0;
   LinkState _lastState = LinkState.idle;
 
+  /// 引擎长时间没有任何状态变化时的兜底计时器。
+  ///
+  /// 后台 isolate 里只要有一个 SSH 操作卡死，UI 就会一直停在「连接中」。
+  /// 引擎侧已经给命令加了超时，这里再做一层界面兜底：确认没动静就把状态
+  /// 落到「连接失败」，让用户可以重新点连接，而不是永远转圈。
+  Timer? _stallWatchdog;
+
+  static const Duration _stallTimeout = Duration(seconds: 60);
+
   bool get isOnline => state == LinkState.online;
   bool get isBusy =>
       state == LinkState.connecting || state == LinkState.scanning;
@@ -130,10 +139,20 @@ class SshSession extends ChangeNotifier {
     if (isBusy) return;
     _hostKeyRejected = false;
     _setState(LinkState.connecting);
-    final secrets = await loadSecrets(profile.id);
+    _armStallWatchdog();
+
+    SshSecrets secrets;
+    try {
+      secrets = await loadSecrets(profile.id);
+    } catch (e) {
+      _stallWatchdog?.cancel();
+      _setState(LinkState.error, '读取凭据失败：$e');
+      return;
+    }
 
     if (profile.authMode == AuthMode.password &&
         (secrets.password == null || secrets.password!.isEmpty)) {
+      _stallWatchdog?.cancel();
       _setState(LinkState.error, '未保存密码，请编辑连接重新填写后保存');
       return;
     }
@@ -142,6 +161,7 @@ class SshSession extends ChangeNotifier {
       await _ensureEngine();
     } catch (e) {
       _spawn = null;
+      _stallWatchdog?.cancel();
       _setState(LinkState.error, '后台引擎启动失败：$e');
       return;
     }
@@ -151,6 +171,7 @@ class SshSession extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    _stallWatchdog?.cancel();
     if (_toEngine != null) {
       _send(<String, dynamic>{'cmd': 'disconnect'});
     }
@@ -306,7 +327,23 @@ class SshSession extends ChangeNotifier {
     message = msg['message'] as String?;
     if (next == LinkState.online) _hostKeyRejected = false;
     _lastState = next;
+    // 引擎还在推进（连接 / 扫描）就重新计时；一旦落到最终状态就撤掉兜底。
+    if (next == LinkState.connecting || next == LinkState.scanning) {
+      _armStallWatchdog();
+    } else {
+      _stallWatchdog?.cancel();
+    }
     notifyListeners();
+  }
+
+  void _armStallWatchdog() {
+    _stallWatchdog?.cancel();
+    _stallWatchdog = Timer(_stallTimeout, () {
+      if (_disposed) return;
+      if (state == LinkState.connecting || state == LinkState.scanning) {
+        _setState(LinkState.error, '连接超时，后台引擎无响应，请重新连接');
+      }
+    });
   }
 
   void _onTunnels(Map<String, dynamic> msg) {
@@ -406,6 +443,9 @@ class SshSession extends ChangeNotifier {
   }
 
   void _setState(LinkState value, [String? msg]) {
+    if (value != LinkState.connecting && value != LinkState.scanning) {
+      _stallWatchdog?.cancel();
+    }
     state = value;
     message = msg;
     _lastState = value;
@@ -418,6 +458,7 @@ class SshSession extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _stallWatchdog?.cancel();
     _send(<String, dynamic>{'cmd': 'dispose'});
     _receive?.close();
     final isolate = _isolate;

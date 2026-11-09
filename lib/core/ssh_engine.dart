@@ -45,6 +45,7 @@ class _Tunnel {
     this.enabled = true,
     int? localPort,
     this.onStructural,
+    this.onForwardFailure,
   }) : _localPort = localPort;
 
   final int remotePort;
@@ -64,6 +65,13 @@ class _Tunnel {
 
   /// 结构变化（连接数、错误、启停）回调，用于让引擎推送 tunnels 事件。
   final void Function()? onStructural;
+
+  /// 连续拿不到转发通道时的回调：说明 SSH 连接可能已经半死（TCP 没断，
+  /// 但对端不再回应），让引擎主动做一次存活探测。
+  final void Function()? onForwardFailure;
+
+  /// 连续失败次数，成功建立通道后清零。
+  int _forwardFailures = 0;
 
   int get localPort => _localPort ?? remotePort;
   int? get localPortOverride => _localPort;
@@ -102,7 +110,9 @@ class _Tunnel {
     _server = null;
     if (server != null) {
       try {
-        await server.close();
+        // close 本身也可能因为底层 socket 异常而迟迟不返回，这里的超时是
+        // 为了让 stop 永远能推进：它跑在命令队列里，卡住会连累整个引擎。
+        await server.close().timeout(const Duration(seconds: 3));
       } catch (_) {}
     }
     for (final socket in _sockets) {
@@ -121,15 +131,38 @@ class _Tunnel {
     } catch (_) {}
 
     SSHForwardChannel channel;
+    final forward = client.forwardLocal(remoteHost, remotePort);
     try {
-      channel = await client.forwardLocal(remoteHost, remotePort);
+      // 必须在有限时间内拿到转发通道。TCP 半死（睡眠唤醒、Wi-Fi 切换、
+      // 对端防火墙丢会话）时库会一直等待 channel open，本地客户端就只能
+      // 干等，表现为「界面显示已连接，但端口怎么都访问不了」。
+      channel = await forward.timeout(const Duration(seconds: 12));
+    } on TimeoutException {
+      // 通道要是迟到建好了，立刻销毁，避免占着服务端的会话数。
+      unawaited(
+        forward.then(
+          (lateChannel) {
+            try {
+              lateChannel.destroy();
+            } catch (_) {}
+          },
+          onError: (Object _) {},
+        ),
+      );
+      error = '转发通道无响应（SSH 连接可能已断开）';
+      socket.destroy();
+      onStructural?.call();
+      _noteForwardFailure();
+      return;
     } catch (e) {
       error = '转发失败：${_friendly(e)}';
       socket.destroy();
       onStructural?.call();
+      _noteForwardFailure();
       return;
     }
 
+    _forwardFailures = 0;
     error = null;
     connections++;
     _sockets.add(socket);
@@ -184,6 +217,12 @@ class _Tunnel {
     );
   }
 
+  /// 记录一次转发失败；连续两次失败就说明不是偶发抖动，交给引擎探测连接。
+  void _noteForwardFailure() {
+    if (++_forwardFailures < 2) return;
+    onForwardFailure?.call();
+  }
+
   Map<String, dynamic> toMap() => <String, dynamic>{
         'remotePort': remotePort,
         'remoteHost': remoteHost,
@@ -227,12 +266,25 @@ class _Engine {
   DateTime? _lastActivityAt;
   DateTime? _lastPingAt;
   bool _pingInFlight = false;
+  int _pingFailures = 0;
+  bool _probeInFlight = false;
+
+  /// 服务端不回复 keepalive 全局请求时置为 true：之后不再用 ping 做空闲
+  /// 探测，改为「转发失败 + 通道探测」，避免误判导致反复断线重连。
+  bool _keepAliveUnsupported = false;
   int _lastUp = 0;
   int _lastDown = 0;
   int _lastConns = 0;
 
   int _hostkeySeq = 0;
   final Map<int, Completer<bool>> _pendingHostKey = <int, Completer<bool>>{};
+
+  /// 命令代次：每次连接、断开、超时重置都会 +1。
+  ///
+  /// 被放弃的旧命令（超时、或被新的连接/断开打断）在 await 返回后可能继续
+  /// 往下跑，它们必须不能再改新连接的状态，否则会出现「显示已连接但实际
+  /// 不可用」，或者界面永远停在「连接中」。
+  int _epoch = 0;
 
   // ------------------------------------------------------------------ 消息
 
@@ -242,22 +294,123 @@ class _Engine {
   Future<void> _queue = Future<void>.value();
 
   void handle(Map<String, dynamic> msg) {
-    final cmd = msg['cmd'];
+    final cmd = msg['cmd'] as String?;
     // 主机指纹回包必须立即处理：connect 正阻塞等待它，排队会死锁。
     if (cmd == 'hostkeyResult') {
       final id = (msg['id'] as num).toInt();
       _pendingHostKey.remove(id)?.complete(msg['ok'] as bool? ?? false);
       return;
     }
-    // 断开请求先置 _stopped，让正在进行的 connect/scan 在下一个 await
-    // 返回后尽快中止，而不是傻等它跑完再处理断开。
-    if (cmd == 'disconnect') {
+    if (cmd == 'disconnect' || cmd == 'dispose') {
+      // 断开请求先置 _stopped，并立刻打断在途命令，让正在进行的
+      // connect/scan 在下一个 await 处尽快返回，而不是傻等它跑完再处理断开。
       _stopped = true;
       _retry?.cancel();
+      _preempt();
+    } else if (cmd == 'connect') {
+      // 新的一次连接请求：先打断可能卡住的旧命令，否则它会一直占着队列，
+      // 这次连接命令根本轮不到执行。
+      _retry?.cancel();
+      _preempt();
     }
+    _queue = _queue.then((_) => _runCommand(msg)).catchError((Object _) {});
+  }
+
+  /// 执行一条命令，并给它加硬超时。
+  Future<void> _runCommand(Map<String, dynamic> msg) async {
+    await _guard(_handleCommand(msg), msg['cmd'] as String? ?? '');
+  }
+
+  /// 带硬超时地执行一个动作。
+  ///
+  /// 卡住的 SSH 操作（认证、打开通道、扫描）会让整条命令队列停摆，之后的
+  /// disconnect / connect 都执行不到，界面就会永远停在「连接中」。超时后
+  /// 主动拆掉连接，让旧的 await 抛错返回，队列才能继续往下走。
+  Future<void> _guard(Future<void> action, String cmd) async {
+    try {
+      await action.timeout(_commandTimeout(cmd));
+    } on TimeoutException {
+      _epoch++;
+      await _teardown()
+          .timeout(const Duration(seconds: 10))
+          .catchError((Object _) {});
+      if (_disposed) return;
+      final label = _commandLabel(cmd);
+      if (cmd == 'disconnect' || cmd == 'dispose') {
+        _setState('idle', '$label超时，已强制重置');
+        return;
+      }
+      _setState('error', '$label超时，已重置连接');
+      if (cmd == 'connect' || cmd == 'rescan') {
+        _scheduleRetry('$label超时');
+      }
+    } catch (_) {}
+  }
+
+  /// 自动重连也要走同一个超时保护，否则一次卡住的重连同样会堵死队列。
+  void _enqueueConnect() {
     _queue = _queue
-        .then((_) => _handleCommand(msg))
+        .then((_) => _guard(connect(), 'connect'))
         .catchError((Object _) {});
+  }
+
+  Duration _commandTimeout(String cmd) {
+    switch (cmd) {
+      case 'connect':
+        return const Duration(seconds: 120);
+      case 'rescan':
+        return const Duration(seconds: 60);
+      case 'disconnect':
+      case 'dispose':
+        return const Duration(seconds: 20);
+      default:
+        return const Duration(seconds: 30);
+    }
+  }
+
+  String _commandLabel(String cmd) {
+    switch (cmd) {
+      case 'connect':
+        return '连接';
+      case 'disconnect':
+        return '断开';
+      case 'rescan':
+        return '端口扫描';
+      default:
+        return '操作';
+    }
+  }
+
+  /// 立即打断正在执行的命令，不等它自然结束。
+  ///
+  /// 关闭 client 会让卡在认证 / 打开通道上的 await 马上抛错返回；同时递增
+  /// [_epoch]，让旧命令的后续代码失去改动状态的资格。
+  void _preempt() {
+    _epoch++;
+    final client = _client;
+    _client = null;
+    _connected = false;
+    _pingInFlight = false;
+    _pingFailures = 0;
+    _lastPingAt = null;
+    _ticker?.cancel();
+    _ticker = null;
+    if (client != null) {
+      unawaited(
+        client
+            .close()
+            .timeout(const Duration(seconds: 5))
+            .catchError((Object _) {}),
+      );
+    }
+  }
+
+  bool _isStale(int epoch) => _disposed || epoch != _epoch;
+
+  /// 只有命令仍然有效时才更新状态，避免旧命令把新连接的状态改坏。
+  void _setStateFor(int epoch, String value, [String? msg]) {
+    if (_isStale(epoch)) return;
+    _setState(value, msg);
   }
 
   Future<void> _handleCommand(Map<String, dynamic> msg) async {
@@ -380,17 +533,20 @@ class _Engine {
   Future<void> connect() async {
     final profile = _profile;
     if (profile == null) return;
-    if (_state == 'connecting' || _state == 'scanning') return;
+    // 每次连接都换一代：上一次（可能卡住的）连接即便稍后返回，也不能再把
+    // 状态改回 online，或者拆掉这一次建立的连接。
+    final epoch = ++_epoch;
     _stopped = false;
     _retry?.cancel();
     await _teardown();
+    if (_isStale(epoch)) return;
     _hostKeyRejected = false;
-    _setState('connecting');
+    _setStateFor(epoch, 'connecting');
     final secrets = _secrets;
 
     if (profile.authMode == AuthMode.password &&
         (secrets.password == null || secrets.password!.isEmpty)) {
-      _setState('error', '未保存密码，请编辑连接重新填写后保存');
+      _setStateFor(epoch, 'error', '未保存密码，请编辑连接重新填写后保存');
       return;
     }
 
@@ -402,7 +558,7 @@ class _Engine {
         timeout: const Duration(seconds: 15),
       );
       // 期间用户点了断开：不要再继续建连。
-      if (_stopped) {
+      if (_stopped || _isStale(epoch)) {
         try {
           await socket.close();
         } catch (_) {}
@@ -435,38 +591,52 @@ class _Engine {
       );
 
       _client = client;
-      await client.authenticated;
-      if (_stopped) {
-        await _teardown();
+      // 库自身的超时计时器未必覆盖所有半开场景，这里再兜一层硬超时。
+      await client.authenticated.timeout(const Duration(seconds: 45));
+      if (_stopped || _isStale(epoch)) {
+        await _recycle(client);
         return;
       }
       _connected = true;
       _attempt = 0;
 
       // 先用上次已知端口恢复隧道，再扫描刷新。
-      _setState('online');
+      _setStateFor(epoch, 'online');
       await _syncTunnels();
-      if (_stopped) return;
+      if (_stopped || _isStale(epoch)) return;
       _startTicker();
       unawaited(_watch(client));
 
-      _setState('scanning');
+      _setStateFor(epoch, 'scanning');
       try {
         await _scan();
-        if (_stopped) return;
-        _setState('online');
+        if (_stopped || _isStale(epoch)) return;
+        _setStateFor(epoch, 'online');
         await _syncTunnels();
       } catch (e) {
-        _setState('online', '端口扫描失败：${_describe(e)}');
+        if (_isStale(epoch)) return;
+        _setStateFor(epoch, 'online', '端口扫描失败：${_describe(e)}');
       }
       _sendTunnels();
     } catch (e) {
+      // 已经被新的 connect / disconnect 取代：绝不能碰新连接。
+      if (_isStale(epoch)) return;
       await _teardown();
       _fail(e);
     }
   }
 
+  /// 仅当 [client] 仍是当前连接时才拆掉它。
+  ///
+  /// 旧命令返回时当前连接可能已经换成新的，直接 teardown 会把新连接一起
+  /// 拆掉（表现为刚连上就被断开）。
+  Future<void> _recycle(SSHClient client) async {
+    if (!identical(_client, client)) return;
+    await _teardown();
+  }
+
   Future<void> disconnect() async {
+    _epoch++;
     _stopped = true;
     _retry?.cancel();
     _retry = null;
@@ -475,18 +645,20 @@ class _Engine {
     await _teardown();
     _attempt = 0;
     _setState('idle');
-    _sendTunnels();
   }
 
   Future<void> rescan() async {
     if (!_connected) return;
+    final epoch = _epoch;
     _lastActivityAt = DateTime.now();
     _setState('scanning');
     try {
       await _scan();
+      if (_isStale(epoch)) return;
       _setState('online');
       await _syncTunnels();
     } catch (e) {
+      if (_isStale(epoch)) return;
       _setState('online', _describe(e));
     }
   }
@@ -540,8 +712,11 @@ class _Engine {
   Future<void> dispose() async {
     _disposed = true;
     _stopped = true;
+    _epoch++;
     _retry?.cancel();
     _ticker?.cancel();
+    _pingInFlight = false;
+    _pingFailures = 0;
     await _teardown();
     for (final completer in _pendingHostKey.values) {
       if (!completer.isCompleted) completer.complete(false);
@@ -564,7 +739,13 @@ class _Engine {
       'type': type,
       'fingerprint': utf8.decode(fingerprint),
     });
-    final ok = await completer.future;
+    final ok = await completer.future.timeout(
+      const Duration(seconds: 60),
+      onTimeout: () => false,
+    );
+    // 无论结果如何都清掉等待项；onTimeout 返回的是 false 而不是完成
+    // completer，这样迟到的 hostkeyResult 不会重复 complete。
+    _pendingHostKey.remove(id);
     if (!ok) _hostKeyRejected = true;
     return ok;
   }
@@ -586,10 +767,11 @@ class _Engine {
     try {
       await client.done;
     } catch (_) {}
-    if (_stopped || _disposed || _client != client) return;
+    if (_stopped || _disposed || !identical(_client, client)) return;
     // 串行化：避免与并发的 connect/disconnect 互相拆台。
     _enqueue(() async {
-      if (_stopped || _disposed || _client != client) return;
+      if (_stopped || _disposed || !identical(_client, client)) return;
+      _epoch++;
       await _teardown();
       _scheduleRetry('连接已断开');
     });
@@ -601,19 +783,25 @@ class _Engine {
   }
 
   Future<void> _teardown() async {
+    // 先同步摘掉 client，再慢慢关：这样即便接下来有一个新的 connect 立刻
+    // 建立连接，也不会被这里的收尾逻辑误关掉。
+    final client = _client;
+    _client = null;
     _connected = false;
+    _pingInFlight = false;
+    _pingFailures = 0;
+    _lastPingAt = null;
     _ticker?.cancel();
     _ticker = null;
     for (final tunnel in _tunnels) {
       await tunnel.stop();
     }
-    final client = _client;
-    _client = null;
     if (client != null) {
       try {
         await client.close().timeout(const Duration(seconds: 5));
       } catch (_) {}
     }
+    _sendTunnels();
   }
 
   Future<void> _scan() async {
@@ -624,24 +812,67 @@ class _Engine {
     final command =
         (custom != null && custom.isNotEmpty) ? custom : kDefaultScanCommand;
 
-    final session = await client.execute(command);
+    // 扫描必须是「要么完整、要么抛错」。拿到半截结果就去合并，会把没出现
+    // 在半截结果里的隧道全部拆掉——也就是刚连上还好用、几十秒后突然访问
+    // 不了。所有超时路径都抛异常，调用方据此跳过合并。
+    final output = await _capture(
+      client,
+      command,
+      execTimeout: const Duration(seconds: 12),
+      readTimeout: const Duration(seconds: 15),
+      maxRead: const Duration(seconds: 20),
+    );
+
+    _lastActivityAt = DateTime.now();
+    final found = await _detectPorts(client, output);
+    _mergePorts(found);
+    _lastScanAt = DateTime.now();
+    _sendTunnels();
+  }
+
+  Future<String> _capture(
+    SSHClient client,
+    String command, {
+    required Duration execTimeout,
+    required Duration readTimeout,
+    required Duration maxRead,
+  }) async {
+    final exec = client.execute(command);
+    final session = await exec.timeout(
+      execTimeout,
+      onTimeout: () {
+        // 通道要是迟到建好了，立刻关掉，避免泄漏。
+        unawaited(
+          exec.then(
+            (lateSession) {
+              try {
+                lateSession.close();
+              } catch (_) {}
+            },
+            onError: (Object _) {},
+          ),
+        );
+        throw TimeoutException('打开会话超时');
+      },
+    );
     session.stderr.listen((_) {}, onError: (_) {});
     final buffer = StringBuffer();
+    final deadline = DateTime.now().add(maxRead);
     try {
-      await for (final data in session.stdout.timeout(
-        const Duration(seconds: 25),
-        onTimeout: (sink) => sink.close(),
-      )) {
+      // 没有 onTimeout：静默超时会往流里塞一个 TimeoutException，
+      // 让下面的 await for 抛错，而不是悄悄正常结束。
+      await for (final data in session.stdout.timeout(readTimeout)) {
         buffer.write(utf8.decode(data, allowMalformed: true));
+        // 扫描期间有数据说明连接是活的，别让空闲健康检查误判为断线。
+        _lastActivityAt = DateTime.now();
+        if (DateTime.now().isAfter(deadline)) {
+          throw TimeoutException('扫描输出过长');
+        }
       }
     } finally {
       session.close();
     }
-
-    final found = await _detectPorts(client, buffer.toString());
-    _mergePorts(found);
-    _lastScanAt = DateTime.now();
-    _sendTunnels();
+    return buffer.toString();
   }
 
   Future<List<RemotePort>> _detectPorts(
@@ -654,7 +885,9 @@ class _Engine {
       return parsed;
     }
     try {
-      final raw = await client.run(kFallbackScanCommand);
+      final raw = await client
+          .run(kFallbackScanCommand)
+          .timeout(const Duration(seconds: 12));
       return parseListeningPorts(utf8.decode(raw, allowMalformed: true));
     } catch (_) {
       return parsed;
@@ -685,6 +918,7 @@ class _Engine {
             enabled: rule.enabled,
             localPort: rule.localPort,
             onStructural: _sendTunnels,
+            onForwardFailure: () => _checkAlive(force: true),
           ),
         );
       } else {
@@ -754,6 +988,8 @@ class _Engine {
     _lastActivityAt = DateTime.now();
     _lastPingAt = null;
     _pingInFlight = false;
+    _pingFailures = 0;
+    _probeInFlight = false;
 
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_disposed || !_connected) return;
@@ -782,38 +1018,97 @@ class _Engine {
     });
   }
 
-  void _checkAlive() {
+  /// 空闲时的存活探测。
+  ///
+  /// 只在最近一段时间没有流量时发 ping，避免在高速传输时因回包延迟而误判。
+  /// ping 超时通常说明 TCP 连接实际已断（常见于睡眠唤醒、Wi-Fi 切换），
+  /// 但少数服务端不回复 keepalive 全局请求，所以连续失败后先用一次通道探测
+  /// 做裁决：真死了才重连，只是不回 keepalive 就记住别再靠 ping 判断。
+  ///
+  /// [force] 为 true 时（例如连续两次拿不到转发通道）立刻探测，不再等空闲。
+  void _checkAlive({bool force = false}) {
     final client = _client;
-    if (client == null || _pingInFlight) return;
+    if (client == null) return;
+    if (_keepAliveUnsupported) {
+      // 该服务端不回复 keepalive：只能等实际转发失败时用会话探测确认。
+      if (!force || _probeInFlight) return;
+      _probeInFlight = true;
+      _enqueue(() async {
+        try {
+          await _verifyOrRecover(client);
+        } finally {
+          _probeInFlight = false;
+        }
+      });
+      return;
+    }
+    if (_pingInFlight) return;
     final now = DateTime.now();
     final last = _lastActivityAt;
-    if (last == null || now.difference(last) < const Duration(seconds: 20)) {
+    if (!force &&
+        (last == null || now.difference(last) < const Duration(seconds: 15))) {
       return;
     }
     final lastPing = _lastPingAt;
-    if (lastPing != null &&
-        now.difference(lastPing) < const Duration(seconds: 25)) {
+    if (!force &&
+        lastPing != null &&
+        now.difference(lastPing) < const Duration(seconds: 20)) {
       return;
     }
     _lastPingAt = now;
     _pingInFlight = true;
     client
         .ping()
-        .timeout(const Duration(seconds: 15))
+        .timeout(const Duration(seconds: 10))
         .then((_) {
           _pingInFlight = false;
+          _pingFailures = 0;
         })
         .catchError((Object _) {
           _pingInFlight = false;
           if (_stopped || _disposed) return;
-          _enqueue(_recoverDeadConnection);
+          _pingFailures++;
+          // 单次失败可能只是网络抖动：立刻复测一次再下结论。
+          if (!force && _pingFailures < 2) {
+            _lastPingAt = null;
+            return;
+          }
+          _enqueue(() => _verifyOrRecover(client));
         });
   }
 
-  Future<void> _recoverDeadConnection() async {
-    if (_stopped || _disposed) return;
+  /// ping 失败后的裁决：通道还能建起来说明连接活着，否则重建连接。
+  Future<void> _verifyOrRecover(SSHClient client) async {
+    if (_stopped || _disposed || !identical(_client, client)) return;
+    if (await _probeChannel(client)) {
+      // 有回应说明只是不回复 keepalive，别再让 ping 误杀连接。
+      _keepAliveUnsupported = true;
+      _pingFailures = 0;
+      return;
+    }
+    if (_stopped || _disposed || !identical(_client, client)) return;
+    _epoch++;
     await _teardown();
     _scheduleRetry('连接无响应，正在重连');
+  }
+
+  /// 用「开一个转发通道」确认连接是否还能用。
+  ///
+  /// 端口转发是本应用的核心能力，比 keepalive 全局请求更贴近真实用途。
+  /// 服务端只要回了 channel open 的响应（成功或被拒绝）就说明连接是活的；
+  /// 完全没回应（超时）才算死。
+  Future<bool> _probeChannel(SSHClient client) async {
+    try {
+      final channel = await client
+          .forwardLocal('127.0.0.1', 1)
+          .timeout(const Duration(seconds: 10));
+      channel.destroy();
+      return true;
+    } on TimeoutException {
+      return false;
+    } catch (_) {
+      return true;
+    }
   }
 
   Future<void> _idleDisconnect() async {
@@ -842,7 +1137,7 @@ class _Engine {
     final seconds = delays[(_attempt - 1).clamp(0, delays.length - 1)];
     _retry?.cancel();
     _retry = Timer(Duration(seconds: seconds), () {
-      if (!_stopped && !_disposed) _enqueue(connect);
+      if (!_stopped && !_disposed) _enqueueConnect();
     });
     _setState('retrying', '$reason · $seconds 秒后重连');
   }
