@@ -70,9 +70,6 @@ class _Tunnel {
   /// 但对端不再回应），让引擎主动做一次存活探测。
   final void Function()? onForwardFailure;
 
-  /// 连续失败次数，成功建立通道后清零。
-  int _forwardFailures = 0;
-
   int get localPort => _localPort ?? remotePort;
   int? get localPortOverride => _localPort;
   bool get active => _server != null;
@@ -152,17 +149,16 @@ class _Tunnel {
       error = '转发通道无响应（SSH 连接可能已断开）';
       socket.destroy();
       onStructural?.call();
-      _noteForwardFailure();
+      onForwardFailure?.call();
       return;
     } catch (e) {
       error = '转发失败：${_friendly(e)}';
       socket.destroy();
       onStructural?.call();
-      _noteForwardFailure();
+      onForwardFailure?.call();
       return;
     }
 
-    _forwardFailures = 0;
     error = null;
     connections++;
     _sockets.add(socket);
@@ -217,12 +213,6 @@ class _Tunnel {
     );
   }
 
-  /// 记录一次转发失败；连续两次失败就说明不是偶发抖动，交给引擎探测连接。
-  void _noteForwardFailure() {
-    if (++_forwardFailures < 2) return;
-    onForwardFailure?.call();
-  }
-
   Map<String, dynamic> toMap() => <String, dynamic>{
         'remotePort': remotePort,
         'remoteHost': remoteHost,
@@ -268,6 +258,10 @@ class _Engine {
   bool _pingInFlight = false;
   int _pingFailures = 0;
   bool _probeInFlight = false;
+
+  /// 上一次「强制探测」的时间：本地并发连接可能同时失败，强制探测也要
+  /// 限速，否则会把串行命令队列塞满。
+  DateTime? _lastForcedProbeAt;
 
   /// 服务端不回复 keepalive 全局请求时置为 true：之后不再用 ping 做空闲
   /// 探测，改为「转发失败 + 通道探测」，避免误判导致反复断线重连。
@@ -990,6 +984,7 @@ class _Engine {
     _pingInFlight = false;
     _pingFailures = 0;
     _probeInFlight = false;
+    _lastForcedProbeAt = null;
 
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_disposed || !_connected) return;
@@ -1029,8 +1024,17 @@ class _Engine {
   void _checkAlive({bool force = false}) {
     final client = _client;
     if (client == null) return;
+    final now = DateTime.now();
+    if (force) {
+      final lastForced = _lastForcedProbeAt;
+      if (lastForced != null &&
+          now.difference(lastForced) < const Duration(seconds: 20)) {
+        return;
+      }
+      _lastForcedProbeAt = now;
+    }
     if (_keepAliveUnsupported) {
-      // 该服务端不回复 keepalive：只能等实际转发失败时用会话探测确认。
+      // 该服务端不回复 keepalive：只能等实际转发失败时用通道探测确认。
       if (!force || _probeInFlight) return;
       _probeInFlight = true;
       _enqueue(() async {
@@ -1043,7 +1047,6 @@ class _Engine {
       return;
     }
     if (_pingInFlight) return;
-    final now = DateTime.now();
     final last = _lastActivityAt;
     if (!force &&
         (last == null || now.difference(last) < const Duration(seconds: 15))) {
