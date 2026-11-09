@@ -26,9 +26,12 @@
   本机应用 ──▶ 127.0.0.1:PORT ──▶ [SSH 通道] ──▶ 被穿透端 127.0.0.1:PORT
 ```
 
+SSH 客户端、端口转发和加解密全部运行在**后台 isolate**（`lib/core/ssh_engine.dart`），
+主 isolate 只负责界面和接收状态/流量快照，因此大流量传输时界面不会被拖慢。
+
 > 说明：这里实现的是本地转发（`ssh -L` 语义），效果是「本机可以直接访问被穿透端的服务」。
 > 若确实需要 `ssh -R`（让服务端反向访问本机端口），改动点在
-> `lib/core/ssh_session.dart` 的 `TunnelRuntime._handle` 与 `_syncTunnels`。
+> `lib/core/ssh_engine.dart` 的 `_Tunnel._handle` 与 `_syncTunnels`。
 
 ## 目录结构
 
@@ -42,7 +45,8 @@ lib/
   data/store.dart               持久化（SharedPreferences + 本地凭据文件）
   core/
     remote_scanner.dart         扫描命令 + ss/netstat/lsof 输出解析
-    ssh_session.dart            SSH 连接、扫描、隧道运行时、自动重连
+    ssh_session.dart            主 isolate 代理：下发命令、接收状态/流量快照
+    ssh_engine.dart             后台 isolate：SSH 连接、扫描、隧道转发（不阻塞 UI）
     updater.dart                检查 GitHub Release / 下载并启动安装包
     autostart.dart              开机自启与平台判断
   state/controller.dart         应用级状态（配置列表、全局开关）
@@ -151,9 +155,9 @@ pwsh -File tool\build_windows.ps1
 手工等价步骤：
 
 ```powershell
-.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.7.2
+.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.8.0
 # 绿色目录 + zip 见 tool\build_windows.ps1
-# 安装包：ISCC.exe /DMyAppVersion=1.7.2 tool\installer.iss
+# 安装包：ISCC.exe /DMyAppVersion=1.8.0 tool\installer.iss
 ```
 
 绿色包解压后约 29 MB，整个目录必须一起分发，`data\` 与各 `*_plugin.dll`
@@ -185,7 +189,7 @@ flutter pub get
 
 # 编译 + 签名 + 打包 zip/dmg（脚本会自动取 pubspec 版本号）
 bash tool/build_macos.sh
-# 也可指定版本： bash tool/build_macos.sh 1.7.2
+# 也可指定版本： bash tool/build_macos.sh 1.8.0
 ```
 
 脚本产出（`dist/`）：
@@ -208,7 +212,7 @@ bash tool/build_macos.sh
 # 正式签名 + 公证（替换成自己的证书名与 notarytool profile）
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="my-notary-profile" \
-bash tool/build_macos.sh 1.7.2
+bash tool/build_macos.sh 1.8.0
 
 # 只做 ad-hoc（本机可用）：不带环境变量运行即可
 bash tool/build_macos.sh
