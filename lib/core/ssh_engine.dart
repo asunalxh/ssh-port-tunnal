@@ -189,11 +189,41 @@ class _Tunnel {
     var upDone = false;
     var downDone = false;
     var removed = false;
+    Timer? forceClose;
+
     void remove() {
       if (removed) return;
       removed = true;
+      forceClose?.cancel();
+      forceClose = null;
       _sockets.remove(socket);
       _channels.remove(channel);
+    }
+
+    // 任一端正常结束后，如果另一端迟迟不结束（对端异常、中间设备静默丢
+    // 会话、本地应用半关闭后不读），socket / channel 会永久挂着。长时间
+    // 运行后句柄和服务端通道被慢慢耗尽，表现就是「还能 ping 通，但新建
+    // 转发怎么都不通」，断开重连才恢复。给一个宽限期后强制回收。
+    void finishOne() {
+      if (upDone && downDone) {
+        try {
+          socket.destroy();
+        } catch (_) {}
+        try {
+          channel.destroy();
+        } catch (_) {}
+        remove();
+        return;
+      }
+      forceClose ??= Timer(const Duration(seconds: 90), () {
+        try {
+          socket.destroy();
+        } catch (_) {}
+        try {
+          channel.destroy();
+        } catch (_) {}
+        remove();
+      });
     }
 
     // pipe 传递背压：远端来不及收时暂停读取本地 socket，避免内存堆积。
@@ -211,7 +241,7 @@ class _Tunnel {
           })
           .whenComplete(() {
             upDone = true;
-            if (downDone) remove();
+            finishOne();
           }),
     );
 
@@ -229,7 +259,7 @@ class _Tunnel {
           })
           .whenComplete(() {
             downDone = true;
-            if (upDone) remove();
+            finishOne();
           }),
     );
   }
@@ -260,10 +290,74 @@ class _Engine {
         'closed': _client?.isClosed ?? true,
       });
     });
+    _log('engine started pid=$pid');
   }
 
   final SendPort _toMain;
   Timer? _beat;
+
+  // 轻量诊断日志：只记录连接生命周期和健康检查结果，不记录密码/密钥。
+  // 长时间才复现的问题没有日志很难定位，文件超过 2MB 会截半。
+  File? _logFile;
+  bool _logUnavailable = false;
+  int _logWrites = 0;
+  final String _logTag =
+      DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+
+  void _log(String message) {
+    if (_logUnavailable) return;
+    try {
+      var file = _logFile;
+      if (file == null) {
+        String? dir;
+        final env = Platform.environment;
+        if (Platform.isWindows) {
+          final base = env['LOCALAPPDATA'];
+          if (base != null) {
+            dir = '$base${Platform.pathSeparator}ssh_tunnal';
+          }
+        } else if (Platform.isMacOS) {
+          final home = env['HOME'];
+          if (home != null) {
+            dir = '$home${Platform.pathSeparator}Library${Platform.pathSeparator}Logs${Platform.pathSeparator}ssh_tunnal';
+          }
+        } else {
+          final state = env['XDG_STATE_HOME'];
+          final home = env['HOME'];
+          if (state != null) {
+            dir = '$state${Platform.pathSeparator}ssh_tunnal';
+          } else if (home != null) {
+            dir =
+                '$home${Platform.pathSeparator}.local${Platform.pathSeparator}state${Platform.pathSeparator}ssh_tunnal';
+          }
+        }
+        if (dir == null) {
+          _logUnavailable = true;
+          return;
+        }
+        final directory = Directory(dir);
+        if (!directory.existsSync()) directory.createSync(recursive: true);
+        file = File('$dir${Platform.pathSeparator}engine.log');
+        _logFile = file;
+      }
+      _logWrites++;
+      if (_logWrites % 50 == 0 &&
+          file.existsSync() &&
+          file.lengthSync() > 2 * 1024 * 1024) {
+        // 只保留后半段，避免日志无限增长。
+        final text = file.readAsStringSync();
+        file.writeAsStringSync(text.substring(text.length ~/ 2));
+        _logWrites = 1;
+      }
+      file.writeAsStringSync(
+        '${DateTime.now().toIso8601String()} [$_logTag] $message\n',
+        mode: FileMode.append,
+        flush: false,
+      );
+    } catch (_) {
+      _logUnavailable = true;
+    }
+  }
 
   SshProfile? _profile;
   Set<int> _defaultOffPorts = <int>{};
@@ -295,6 +389,17 @@ class _Engine {
   bool _pingInFlight = false;
   int _pingFailures = 0;
   bool _probeInFlight = false;
+  int _probeFailures = 0;
+
+  /// 上一次「通道级」探测的时间。ping 只验证 SSH 控制通道，长时间运行后
+  /// 可能出现「keepalive 正常但开不了新的转发通道」，所以还要定期真正
+  /// 打开一次 direct-tcpip 通道来验证数据面。
+  DateTime? _lastChannelProbeAt;
+
+  /// 实际转发失败计数：本地应用连续拿不到转发通道时，直接做通道探测，
+  /// 而不是只 ping（ping 成功并不代表还能开通道）。
+  int _forwardFailures = 0;
+  DateTime? _lastForwardFailureAt;
 
   /// 上一次「强制探测」的时间：本地并发连接可能同时失败，强制探测也要
   /// 限速，否则会把串行命令队列塞满。
@@ -454,6 +559,9 @@ class _Engine {
     _connected = false;
     _pingInFlight = false;
     _probeInFlight = false;
+    _probeFailures = 0;
+    _forwardFailures = 0;
+    _lastChannelProbeAt = null;
     _pingFailures = 0;
     _lastPingAt = null;
     _lastForcedProbeAt = null;
@@ -482,6 +590,9 @@ class _Engine {
       case 'init':
         _applyProfile((msg['profile'] as Map).cast<String, dynamic>());
         _applyConfig(msg);
+        _log(
+          'init profile=${_profile?.name} ${_profile?.host}:${_profile?.port}',
+        );
         _sendState();
         _sendTunnels();
       case 'connect':
@@ -588,6 +699,9 @@ class _Engine {
   }
 
   void _setState(String value, [String? msg]) {
+    if (_state != value) {
+      _log('state: $_state -> $value${msg == null ? '' : ' ($msg)'}');
+    }
     _state = value;
     _message = msg;
     _sendState();
@@ -610,10 +724,14 @@ class _Engine {
     _retry?.cancel();
     // 上一次连接可能被判定为「服务端不支持 keepalive」，新连接重新评估。
     _keepAliveUnsupported = false;
+    _probeFailures = 0;
+    _forwardFailures = 0;
+    _lastChannelProbeAt = null;
     await _teardown(epoch: epoch);
     if (_isStale(epoch)) return;
     _hostKeyRejected = false;
     _setStateFor(epoch, 'connecting');
+    _log('connect ${profile.host}:${profile.port} user=${profile.username}');
     final secrets = _secrets;
 
     if (profile.authMode == AuthMode.password &&
@@ -671,6 +789,7 @@ class _Engine {
       }
       _connected = true;
       _attempt = 0;
+      _log('authenticated ${profile.host}:${profile.port}');
 
       // 先用上次已知端口恢复隧道，再扫描刷新。
       _setStateFor(epoch, 'online');
@@ -866,11 +985,15 @@ class _Engine {
   Future<void> _teardown({int? epoch}) async {
     // 先同步摘掉 client，再慢慢关：这样即便接下来有一个新的 connect 立刻
     // 建立连接，也不会被这里的收尾逻辑误关掉。
+    _log('teardown');
     final client = _client;
     _client = null;
     _connected = false;
     _pingInFlight = false;
     _probeInFlight = false;
+    _probeFailures = 0;
+    _forwardFailures = 0;
+    _lastChannelProbeAt = null;
     _pingFailures = 0;
     _lastPingAt = null;
     _ticker?.cancel();
@@ -913,6 +1036,7 @@ class _Engine {
     final found = await _detectPorts(client, output);
     if (!identical(_client, client) || !_connected) return;
     _mergePorts(found);
+    _log('scan found ${found.length} port(s)');
     _lastScanAt = DateTime.now();
     _sendTunnels();
   }
@@ -1005,7 +1129,7 @@ class _Engine {
             enabled: rule.enabled,
             localPort: rule.localPort,
             onStructural: _sendTunnels,
-            onForwardFailure: () => _checkAlive(force: true),
+            onForwardFailure: _onForwardFailure,
           ),
         );
       } else {
@@ -1081,6 +1205,9 @@ class _Engine {
     _pingInFlight = false;
     _pingFailures = 0;
     _probeInFlight = false;
+    _probeFailures = 0;
+    _forwardFailures = 0;
+    _lastChannelProbeAt = DateTime.now();
     _lastForcedProbeAt = null;
 
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -1138,13 +1265,12 @@ class _Engine {
 
   /// 连接存活探测。
   ///
-  /// 关键点：**不能只在空闲时探测**。SSH 半死时本地应用仍会往 socket 写数据，
-  /// [bytesUp] 一直在涨，旧逻辑会误以为连接还活着，界面就永远显示已连接。
-  /// 现在按固定节奏 ping，与流量无关。
+  /// 分两层：
+  /// 1. **控制面**：定期 ping，判断 TCP / SSH 是否还活着；
+  /// 2. **数据面**：定期真正打开一次 direct-tcpip 通道，判断还能不能转发。
   ///
-  /// ping 失败通常说明 TCP 连接实际已断（常见于睡眠唤醒、Wi-Fi 切换），
-  /// 但少数服务端不回复 keepalive 全局请求，所以连续失败后先用一次通道探测
-  /// 做裁决：真死了才重连，只是不回 keepalive 就记住别再靠 ping 判断。
+  /// 第 2 层很关键：长时间运行后可能出现「keepalive 正常、界面显示已连接，
+  /// 但新的转发通道开不出来」的情况，只靠 ping 永远发现不了。
   ///
   /// [force] 为 true 时（例如连续两次拿不到转发通道、系统刚唤醒）立刻探测。
   void _checkAlive({bool force = false}) {
@@ -1166,21 +1292,12 @@ class _Engine {
       _lastForcedProbeAt = now;
     }
     if (_keepAliveUnsupported) {
-      // 该服务端不回复 keepalive：改用「开一个转发通道」来做存活探测。
-      // 仍然定期检查（而不是完全放弃），否则断线后又会变成假在线。
-      if (_probeInFlight) return;
-      if (!force) {
-        final lastPing = _lastPingAt;
-        if (lastPing != null &&
-            now.difference(lastPing) < const Duration(seconds: 20)) {
-          return;
-        }
-      }
-      _lastPingAt = now;
-      _probeInFlight = true;
-      _enqueue(() => _onProbeRequest(client));
+      // 该服务端不回复 keepalive：改用通道探测做存活判断。
+      _maybeChannelProbe(now, client, force: force);
       return;
     }
+    // 通道探测与 ping 相互独立：ping 正常也照样定期验证数据面。
+    _maybeChannelProbe(now, client, force: force);
     if (_pingInFlight) return;
     if (!force) {
       final lastPing = _lastPingAt;
@@ -1202,6 +1319,7 @@ class _Engine {
           _pingInFlight = false;
           if (_stopped || _disposed) return;
           _pingFailures++;
+          _log('ping timeout #$_pingFailures');
           // 单次失败可能只是网络抖动：立刻复测一次再下结论。
           // 即使是唤醒 / 转发失败触发的 force，也要求连续两次失败，避免
           // 一次丢包就把本来正常的连接拆掉。
@@ -1213,6 +1331,54 @@ class _Engine {
         });
   }
 
+  /// 定期做一次通道级探测（默认 20 秒一次）。
+  ///
+  /// 与 ping 的区别：ping 只能证明对端还愿意回 keepalive；通道探测能证明
+  /// 「现在还能为本地端口建立一条新的 SSH 转发通道」。
+  void _maybeChannelProbe(
+    DateTime now,
+    SSHClient client, {
+    bool force = false,
+  }) {
+    if (_probeInFlight) return;
+    if (!force) {
+      final last = _lastChannelProbeAt;
+      if (last != null &&
+          now.difference(last) < const Duration(seconds: 20)) {
+        return;
+      }
+    }
+    _lastChannelProbeAt = now;
+    _probeInFlight = true;
+    _enqueue(() => _onProbeRequest(client));
+  }
+
+  /// 本地转发连续失败时的回调。
+  ///
+  /// 这时不能只 ping：ping 成功并不代表还能开转发通道。直接做一次通道
+  /// 探测，探测失败就重建连接。
+  void _onForwardFailure() {
+    final now = DateTime.now();
+    final last = _lastForwardFailureAt;
+    if (last == null || now.difference(last) > const Duration(seconds: 60)) {
+      _forwardFailures = 0;
+    }
+    _lastForwardFailureAt = now;
+    _forwardFailures++;
+    _log('forward failure #$_forwardFailures');
+    if (_forwardFailures < 2) return;
+    _forwardFailures = 0;
+    final client = _client;
+    if (client == null || !_connected) return;
+    final lastForced = _lastForcedProbeAt;
+    if (lastForced != null &&
+        now.difference(lastForced) < const Duration(seconds: 15)) {
+      return;
+    }
+    _lastForcedProbeAt = now;
+    _maybeChannelProbe(now, client, force: true);
+  }
+
   /// ping 失败后的裁决：通道还能建起来说明连接活着，否则重建连接。
   Future<void> _verifyOrRecover(SSHClient client) async {
     if (_stopped || _disposed || !identical(_client, client)) return;
@@ -1220,16 +1386,18 @@ class _Engine {
       // 有回应说明只是不回复 keepalive，别再让 ping 误杀连接。
       _keepAliveUnsupported = true;
       _pingFailures = 0;
+      _probeFailures = 0;
       return;
     }
     if (_stopped || _disposed || !identical(_client, client)) return;
+    _log('recovering: keepalive unresponsive');
     final epoch = ++_epoch;
     await _teardown(epoch: epoch);
     if (_isStale(epoch)) return;
     _scheduleRetry('连接无响应，正在重连');
   }
 
-  /// 主动自检（系统唤醒、服务端不回复 keepalive 时使用）。
+  /// 主动自检（系统唤醒、服务端不回复 keepalive、定期数据面检查时使用）。
   ///
   /// 与 [_verifyOrRecover] 的区别是：这里不会把服务端标记成「不支持
   /// keepalive」，因为调用方本来就没有用 ping 来判断。
@@ -1237,14 +1405,23 @@ class _Engine {
     try {
       if (_stopped || _disposed || !identical(_client, client)) return;
       if (await _probeChannel(client)) {
+        if (_probeFailures > 0) _log('channel probe recovered');
         _pingFailures = 0;
+        _probeFailures = 0;
         return;
       }
       if (_stopped || _disposed || !identical(_client, client)) return;
+      _probeFailures++;
+      _log('channel probe failed #$_probeFailures');
+      // 不等到下一个 20 秒周期，下一次 tick 立刻复测。
+      _lastChannelProbeAt = null;
+      // 单次通道打开超时可能只是服务端一时繁忙；连续两次才重建。
+      if (_probeFailures < 2) return;
+      _log('recovering: data plane unresponsive');
       final epoch = ++_epoch;
       await _teardown(epoch: epoch);
       if (_isStale(epoch)) return;
-      _scheduleRetry('连接无响应，正在重连');
+      _scheduleRetry('转发通道无响应，正在重连');
     } finally {
       _probeInFlight = false;
     }
@@ -1255,6 +1432,7 @@ class _Engine {
     if (_stopped || _disposed) return;
     final client = _client;
     if (client != null && !client.isClosed) return;
+    _log('transport closed, recovering');
     final epoch = ++_epoch;
     await _teardown(epoch: epoch);
     if (_isStale(epoch)) return;
@@ -1271,7 +1449,7 @@ class _Engine {
     try {
       final channel = await client
           .forwardLocal('127.0.0.1', 1)
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 8));
       channel.destroy();
       return true;
     } on TimeoutException {
@@ -1280,7 +1458,11 @@ class _Engine {
       // 之前这里一律 return true，于是「客户端已关闭」的错误被当成
       // 「服务端不支持 keepalive」，从此再也不重连 —— 正是假在线的来源。
       if (client.isClosed) return false;
-      if (e is SSHSocketError || e is SSHAuthAbortError || e is SSHPacketError) {
+      if (e is SSHSocketError ||
+          e is SSHAuthAbortError ||
+          e is SSHPacketError ||
+          e is SSHDisconnectError ||
+          e is SSHInternalError) {
         return false;
       }
       if (e is SSHStateError) {
@@ -1324,6 +1506,7 @@ class _Engine {
     _retry = Timer(Duration(seconds: seconds), () {
       if (!_stopped && !_disposed) _enqueueConnect();
     });
+    _log('retry in ${seconds}s: $reason');
     _setState('retrying', '$reason · $seconds 秒后重连');
   }
 
