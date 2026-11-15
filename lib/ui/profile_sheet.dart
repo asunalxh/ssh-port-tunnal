@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/net_info.dart';
 import '../models.dart';
 import '../theme.dart';
 
@@ -34,6 +35,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
   late bool _autoForward;
   late bool _autoConnect;
   late bool _autoReconnect;
+  late bool _lanAccess;
   bool _advanced = false;
   bool _revealPassword = false;
   bool _saving = false;
@@ -51,6 +53,9 @@ class _ProfileSheetState extends State<ProfileSheet> {
     _key = TextEditingController(text: widget.secrets.privateKey ?? '');
     _passphrase = TextEditingController(text: widget.secrets.passphrase ?? '');
     _bind = TextEditingController(text: p?.localBindAddress ?? '127.0.0.1');
+    _lanAccess = !isLoopbackBind(_bind.text);
+    // 高级设置里手动改监听地址时，同步「允许局域网访问」开关。
+    _bind.addListener(_syncLanAccess);
     _scan = TextEditingController(text: p?.scanCommand ?? '');
     _auth = p?.authMode ?? AuthMode.password;
     _autoForward = p?.autoForward ?? true;
@@ -60,6 +65,7 @@ class _ProfileSheetState extends State<ProfileSheet> {
 
   @override
   void dispose() {
+    _bind.removeListener(_syncLanAccess);
     for (final c in [
       _name,
       _host,
@@ -74,6 +80,18 @@ class _ProfileSheetState extends State<ProfileSheet> {
       c.dispose();
     }
     super.dispose();
+  }
+
+  void _syncLanAccess() {
+    if (!mounted) return;
+    final lan = !isLoopbackBind(_bind.text);
+    if (lan != _lanAccess) setState(() => _lanAccess = lan);
+  }
+
+  void _setLanAccess(bool value) {
+    setState(() => _lanAccess = value);
+    final next = value ? '0.0.0.0' : '127.0.0.1';
+    if (_bind.text != next) _bind.text = next;
   }
 
   Future<void> _submit() async {
@@ -259,6 +277,13 @@ class _ProfileSheetState extends State<ProfileSheet> {
             ),
             _switchTile(
               context,
+              title: '允许局域网访问',
+              subtitle: '同一网络下的设备可用「本机IP:端口」访问；开启后需在防火墙放行，请仅在可信网络使用',
+              value: _lanAccess,
+              onChanged: _setLanAccess,
+            ),
+            _switchTile(
+              context,
               title: '启动时自动连接',
               subtitle: '应用启动后立即建立隧道',
               value: _autoConnect,
@@ -283,8 +308,8 @@ class _ProfileSheetState extends State<ProfileSheet> {
                         const SizedBox(height: 12),
                         _field(
                           _bind,
-                          '本地监听地址',
-                          '127.0.0.1',
+                          '本地监听地址（高级）',
+                          '127.0.0.1 仅本机；0.0.0.0 允许局域网',
                         ),
                         const SizedBox(height: 12),
                         _field(

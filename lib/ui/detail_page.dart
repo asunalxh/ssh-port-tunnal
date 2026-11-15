@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/net_info.dart';
 import '../core/ssh_session.dart';
 import '../theme.dart';
 import 'widgets.dart';
@@ -349,10 +350,17 @@ class _TunnelTile extends StatelessWidget {
   final TunnelRuntime tunnel;
   final SshSession session;
 
+  /// 开启「允许局域网访问」后展示本机局域网地址，方便其他设备直接使用。
+  bool get _lanEnabled => !isLoopbackBind(session.profile.localBindAddress);
+
+  String _address([String? lanIp]) =>
+      '${_lanEnabled ? (lanIp ?? '0.0.0.0') : '127.0.0.1'}:${tunnel.localPort}';
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final active = tunnel.active;
+    final lanEnabled = _lanEnabled;
     final accent = tunnel.error != null
         ? p.danger
         : active
@@ -417,15 +425,22 @@ class _TunnelTile extends StatelessWidget {
                           color: p.textDim,
                         ),
                         const SizedBox(width: 6),
+                        if (lanEnabled) ...[
+                          Icon(Icons.lan_outlined, size: 13, color: p.accent),
+                          const SizedBox(width: 4),
+                        ],
                         Flexible(
-                          child: Text(
-                            '127.0.0.1:${tunnel.localPort}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: AppWeight.bold,
-                              color: p.text,
+                          child: FutureBuilder<String?>(
+                            future: lanEnabled ? localLanIpv4() : null,
+                            builder: (context, snapshot) => Text(
+                              _address(snapshot.data),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: AppWeight.bold,
+                                color: p.text,
+                              ),
                             ),
                           ),
                         ),
@@ -474,13 +489,13 @@ class _TunnelTile extends StatelessWidget {
   }
 
   Future<void> _copyLocal(BuildContext context) async {
-    await Clipboard.setData(
-      ClipboardData(text: '127.0.0.1:${tunnel.localPort}'),
-    );
+    final lanIp = _lanEnabled ? await localLanIpv4() : null;
+    final address = _address(lanIp);
+    await Clipboard.setData(ClipboardData(text: address));
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已复制 127.0.0.1:${tunnel.localPort}'),
+          content: Text('已复制 $address'),
           duration: const Duration(milliseconds: 1200),
         ),
       );

@@ -857,6 +857,7 @@ class _Engine {
   }
 
   Future<void> refresh(Map<String, dynamic> profileJson) async {
+    final previousBind = _profile?.localBindAddress;
     _applyProfile(profileJson);
     for (final tunnel in _tunnels) {
       final rule = _rules[tunnel.remotePort];
@@ -865,7 +866,16 @@ class _Engine {
         ..enabled = rule.enabled
         ..setLocalPortValue(rule.localPort);
     }
-    if (_connected) await _syncTunnels();
+    if (_connected) {
+      // 监听地址变了（例如刚打开「允许局域网访问」），必须重新绑定，
+      // 否则已在监听的 socket 仍然只绑定在旧地址上。
+      if (previousBind != _profile?.localBindAddress) {
+        for (final tunnel in _tunnels) {
+          await tunnel.stop();
+        }
+      }
+      await _syncTunnels();
+    }
     _sendTunnels();
   }
 

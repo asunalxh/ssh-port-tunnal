@@ -155,9 +155,9 @@ pwsh -File tool\build_windows.ps1
 手工等价步骤：
 
 ```powershell
-.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.8.5
+.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.8.6
 # 绿色目录 + zip 见 tool\build_windows.ps1
-# 安装包：ISCC.exe /DMyAppVersion=1.8.5 tool\installer.iss
+# 安装包：ISCC.exe /DMyAppVersion=1.8.6 tool\installer.iss
 ```
 
 绿色包解压后约 29 MB，整个目录必须一起分发，`data\` 与各 `*_plugin.dll`
@@ -189,7 +189,7 @@ flutter pub get
 
 # 编译 + 签名 + 打包 zip/dmg（脚本会自动取 pubspec 版本号）
 bash tool/build_macos.sh
-# 也可指定版本： bash tool/build_macos.sh 1.8.5
+# 也可指定版本： bash tool/build_macos.sh 1.8.6
 ```
 
 脚本产出（`dist/`）：
@@ -212,7 +212,7 @@ bash tool/build_macos.sh
 # 正式签名 + 公证（替换成自己的证书名与 notarytool profile）
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="my-notary-profile" \
-bash tool/build_macos.sh 1.8.5
+bash tool/build_macos.sh 1.8.6
 
 # 只做 ad-hoc（本机可用）：不带环境变量运行即可
 bash tool/build_macos.sh
@@ -295,13 +295,15 @@ MethodChannel 调用 Dart 侧的 `main(['--headless'])` 完成隧道建立。
 ## 使用说明
 
 - 新建连接后点开关或卡片进入详情页连接；连接成功后自动扫描。
-- 详情页每个端口都可以单独开关；点地址可复制 `127.0.0.1:端口`，
+- 详情页每个端口都可以单独开关；点地址可复制当前可用的地址（默认
+  `127.0.0.1:端口`，开启局域网访问后为 `本机IP:端口`），
   长按可修改本地监听端口（本地端口被占用时会自动改用空闲端口）。
 - 端口卡片会按窗口宽度自适应多列排布；点卡片上的 ↗ 按钮可用系统浏览器
   直接打开 `http://127.0.0.1:端口`。
 - 「重新扫描」随时刷新端口列表，已消失的端口会自动下线。
-- 默认仅监听 `127.0.0.1`；需要局域网访问可在「高级设置」里改绑 `0.0.0.0`
-  （注意安全风险）。
+- 默认仅监听 `127.0.0.1`；在连接编辑页打开「允许局域网访问」后会监听
+  `0.0.0.0`，同一局域网设备可用「本机IP:端口」访问。开启后需在系统防火墙
+  放行本程序，请仅在可信网络使用（会把这些端口暴露给局域网）。
 - 断线后按 2s / 3s / 5s / 8s / 13s / 21s 指数退避自动重连。
 
 ## 设置
@@ -324,7 +326,8 @@ MethodChannel 调用 Dart 侧的 `main(['--headless'])` 完成隧道建立。
 - 密码 / 私钥 / 私钥口令写在 App 数据目录的 `secrets.json`，**不使用系统
   钥匙串**。文件仅做轻量混淆（非加密），请依赖操作系统的账户权限保护它。
 - 首次连接采用 TOFU：记住主机指纹，指纹变化时拒绝并弹窗确认。
-- 除主动修改外，隧道默认只绑定本机回环地址。
+- 除主动修改外，隧道默认只绑定本机回环地址；只有在连接编辑页打开
+  「允许局域网访问」后才会监听所有网卡。
 
 ## 已知限制
 
