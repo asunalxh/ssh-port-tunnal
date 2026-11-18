@@ -9,6 +9,61 @@ import 'package:dartssh2/dartssh2.dart';
 import '../models.dart';
 import 'remote_scanner.dart';
 
+/// 加密算法优先级。
+///
+/// 关键：纯 Dart 的 AES-GCM 在 dartssh2 里是「每发一个包重新 new 一次
+/// GCMBlockCipher 并 init」，实测吞吐只有约 1.7 MB/s（~13 Mbps），远低于
+/// 网络带宽；而 ChaCha20-Poly1305 约 90 MB/s，AES-CTR + HMAC 约 60 MB/s。
+/// 因此把 GCM 放到最后，只在服务端不支持前两者时才会用到。
+const _sshAlgorithms = SSHAlgorithms(
+  cipher: <SSHCipherType>[
+    SSHCipherType.chacha20poly1305,
+    SSHCipherType.aes128ctr,
+    SSHCipherType.aes192ctr,
+    SSHCipherType.aes256ctr,
+    SSHCipherType.aes128gcm,
+    SSHCipherType.aes256gcm,
+  ],
+);
+
+/// 带 TCP_NODELAY 的 SSH socket：dartssh2 默认不做这个设置，
+/// 小包/交互式流量容易被 Nagle + 延迟 ACK 拖慢。
+Future<SSHSocket> _connectSshSocket(
+  String host,
+  int port, {
+  Duration? timeout,
+}) async {
+  final socket = await Socket.connect(host, port, timeout: timeout);
+  try {
+    socket.setOption(SocketOption.tcpNoDelay, true);
+  } catch (_) {}
+  return _TunedSshSocket(socket);
+}
+
+class _TunedSshSocket implements SSHSocket {
+  _TunedSshSocket(this._socket);
+
+  final Socket _socket;
+
+  @override
+  Stream<Uint8List> get stream => _socket;
+
+  @override
+  StreamSink<List<int>> get sink => _socket;
+
+  @override
+  Future<void> get done => _socket.done;
+
+  @override
+  Future<void> close() => _socket.close();
+
+  @override
+  void destroy() => _socket.destroy();
+
+  @override
+  Future<void> flush() => _socket.flush();
+}
+
 /// 后台 SSH 引擎 isolate 的入口。
 ///
 /// 参数：[SendPort, ...]：第一个参数是主 isolate 的回传端口。
@@ -290,7 +345,10 @@ class _Engine {
         'closed': _client?.isClosed ?? true,
       });
     });
-    _log('engine started pid=$pid');
+    _log(
+      'engine started pid=$pid tcpNoDelay=on '
+      'cipher=chacha20-poly1305/aes-ctr/aes-gcm',
+    );
   }
 
   final SendPort _toMain;
@@ -742,7 +800,7 @@ class _Engine {
 
     SSHClient? client;
     try {
-      final socket = await SSHSocket.connect(
+      final socket = await _connectSshSocket(
         profile.host,
         profile.port,
         timeout: const Duration(seconds: 15),
@@ -767,6 +825,7 @@ class _Engine {
         socket,
         username: profile.username,
         identities: identities,
+        algorithms: _sshAlgorithms,
         onPasswordRequest: profile.authMode == AuthMode.password
             ? () => secrets.password
             : null,

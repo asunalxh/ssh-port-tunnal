@@ -155,9 +155,9 @@ pwsh -File tool\build_windows.ps1
 手工等价步骤：
 
 ```powershell
-.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.8.6
+.\flutter\bin\flutter.bat build windows --release --dart-define=APP_VERSION=1.8.7
 # 绿色目录 + zip 见 tool\build_windows.ps1
-# 安装包：ISCC.exe /DMyAppVersion=1.8.6 tool\installer.iss
+# 安装包：ISCC.exe /DMyAppVersion=1.8.7 tool\installer.iss
 ```
 
 绿色包解压后约 29 MB，整个目录必须一起分发，`data\` 与各 `*_plugin.dll`
@@ -189,7 +189,7 @@ flutter pub get
 
 # 编译 + 签名 + 打包 zip/dmg（脚本会自动取 pubspec 版本号）
 bash tool/build_macos.sh
-# 也可指定版本： bash tool/build_macos.sh 1.8.6
+# 也可指定版本： bash tool/build_macos.sh 1.8.7
 ```
 
 脚本产出（`dist/`）：
@@ -212,7 +212,7 @@ bash tool/build_macos.sh
 # 正式签名 + 公证（替换成自己的证书名与 notarytool profile）
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="my-notary-profile" \
-bash tool/build_macos.sh 1.8.6
+bash tool/build_macos.sh 1.8.7
 
 # 只做 ad-hoc（本机可用）：不带环境变量运行即可
 bash tool/build_macos.sh
@@ -332,6 +332,8 @@ MethodChannel 调用 Dart 侧的 `main(['--headless'])` 完成隧道建立。
 ## 已知限制
 
 - 需要在服务端具备执行 `ss`/`netstat`/`lsof` 的权限；非 root 时进程名可能为空。
+- SSH 加解密由纯 Dart 实现。客户端优先协商 ChaCha20-Poly1305，其次 AES-CTR；
+  若服务端只支持 AES-GCM，受库中 GCM 实现限制，吞吐会明显下降。
 - Android 开机自启与后台常驻需要按上方补充原生代码。
 - 暂不支持跳板机 / ProxyJump、SOCKS 代理与 `-R` 反向转发。
 
