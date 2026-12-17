@@ -6,6 +6,7 @@ import 'package:flutter/material.dart' show ThemeMode;
 import '../core/autostart.dart';
 import '../core/net_info.dart';
 import '../core/ssh_session.dart';
+import '../data/credential_vault.dart';
 import '../data/store.dart';
 import '../models.dart';
 
@@ -32,13 +33,19 @@ class AppController extends ChangeNotifier {
   CloseWindowBehavior closeBehavior = CloseWindowBehavior.tray;
   bool compactPortView = false;
   bool floatingMode = false;
+  double floatingScale = 1.0;
   ThemeMode themeMode = ThemeMode.system;
   Set<int> defaultOffPorts = <int>{22};
+  bool skipEphemeralPorts = true;
+  SecretStorageMode secretStorageMode = SecretStorageMode.plaintext;
   String updateToken = '';
   int idleTimeoutMinutes = 0;
 
   /// 由桌面外壳（app.dart）注册，用于把窗口切换进/出悬浮窗模式。
   Future<void> Function(bool enabled)? onToggleFloatingMode;
+
+  /// 由桌面外壳注册，用于在悬浮窗缩放比例改变时同步窗口尺寸。
+  Future<void> Function(double scale)? onFloatingScaleChanged;
 
   /// 供 UI 调用：切换悬浮窗模式。
   Future<void> setFloatingMode(bool enabled) async {
@@ -46,6 +53,16 @@ class AppController extends ChangeNotifier {
     floatingMode = enabled;
     notifyListeners();
     await onToggleFloatingMode?.call(enabled);
+  }
+
+  /// 调整悬浮窗缩放比例并持久化。
+  Future<void> setFloatingScale(double scale) async {
+    final clamped = scale.clamp(0.75, 1.5);
+    if ((floatingScale - clamped).abs() < 0.001) return;
+    floatingScale = clamped;
+    await store.setFloatingScale(clamped);
+    notifyListeners();
+    await onFloatingScaleChanged?.call(clamped);
   }
 
   void _onSessionTraffic() {
@@ -70,8 +87,11 @@ class AppController extends ChangeNotifier {
           minimizeToTray ? CloseWindowBehavior.tray : CloseWindowBehavior.exit,
     );
     compactPortView = store.compactPortView;
+    floatingScale = store.floatingScale;
     themeMode = store.themeMode;
     defaultOffPorts = store.defaultOffPorts;
+    skipEphemeralPorts = store.skipEphemeralPorts;
+    secretStorageMode = store.secretStorageMode;
     updateToken = store.updateToken;
     idleTimeoutMinutes = store.idleTimeoutMinutes;
 
@@ -101,6 +121,7 @@ class AppController extends ChangeNotifier {
     session.addListener(notifyListeners);
     session.traffic.addListener(_onSessionTraffic);
     session.defaultOffPorts = defaultOffPorts;
+    session.skipEphemeralPorts = skipEphemeralPorts;
     session.idleTimeoutMinutes = idleTimeoutMinutes;
     sessions.add(session);
   }
@@ -325,6 +346,27 @@ class AppController extends ChangeNotifier {
   Future<void> setThemeMode(ThemeMode mode) async {
     themeMode = mode;
     await store.setThemeMode(mode);
+    notifyListeners();
+  }
+
+  /// 更新「默认关闭临时端口」开关，只影响之后新发现的端口。
+  Future<void> setSkipEphemeralPorts(bool value) async {
+    skipEphemeralPorts = value;
+    await store.setSkipEphemeralPorts(value);
+    for (final session in sessions) {
+      session.skipEphemeralPorts = value;
+    }
+    notifyListeners();
+  }
+
+  /// 切换 SSH 密钥/密码存储方式，并自动迁移全部现有节点的凭据。
+  Future<void> setSecretStorageMode(SecretStorageMode mode) async {
+    if (secretStorageMode == mode) return;
+    await store.migrateSecretStorage(
+      mode,
+      sessions.map((s) => s.profile.id).toList(),
+    );
+    secretStorageMode = mode;
     notifyListeners();
   }
 

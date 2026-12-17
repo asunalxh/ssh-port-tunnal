@@ -167,6 +167,7 @@ class SshSession extends ChangeNotifier {
   final ValueNotifier<int> logsVersion = ValueNotifier<int>(0);
 
   Set<int> _defaultOffPorts = <int>{};
+  bool _skipEphemeralPorts = true;
   int _idleTimeoutMinutes = 0;
 
   Isolate? _isolate;
@@ -220,6 +221,13 @@ class SshSession extends ChangeNotifier {
   Set<int> get defaultOffPorts => _defaultOffPorts;
   set defaultOffPorts(Set<int> value) {
     _defaultOffPorts = <int>{...value};
+    _sendConfig();
+  }
+
+  /// 是否默认跳过临时端口（>= 32768）。
+  bool get skipEphemeralPorts => _skipEphemeralPorts;
+  set skipEphemeralPorts(bool value) {
+    _skipEphemeralPorts = value;
     _sendConfig();
   }
 
@@ -522,6 +530,7 @@ class SshSession extends ChangeNotifier {
             'cmd': 'init',
             'profile': profile.toJson(),
             'defaultOffPorts': _defaultOffPorts.toList(),
+            'skipEphemeralPorts': _skipEphemeralPorts,
             'idleTimeoutMinutes': _idleTimeoutMinutes,
           },
         );
@@ -660,6 +669,7 @@ class SshSession extends ChangeNotifier {
       <String, dynamic>{
         'cmd': 'config',
         'defaultOffPorts': _defaultOffPorts.toList(),
+        'skipEphemeralPorts': _skipEphemeralPorts,
         'idleTimeoutMinutes': _idleTimeoutMinutes,
       },
     );

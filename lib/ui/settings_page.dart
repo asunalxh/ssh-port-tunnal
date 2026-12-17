@@ -7,10 +7,12 @@ import 'package:provider/provider.dart';
 import '../core/autostart.dart';
 import '../core/ssh_engine.dart';
 import '../core/updater.dart';
+import '../data/credential_vault.dart';
 import '../data/store.dart';
 import '../state/controller.dart';
 import '../theme.dart';
 import '../version.dart';
+import 'floating_widget.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
@@ -54,9 +56,16 @@ class SettingsPage extends StatelessWidget {
                   child: _idle(context, controller),
                 ),
                 _Section(
-                  title: '安全与信任主机',
+                  title: '安全与密钥存储',
                   icon: Icons.verified_user_outlined,
-                  child: _knownHosts(context, controller),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _SecretStorageSelector(controller: controller),
+                      const Divider(height: 28),
+                      _knownHosts(context, controller),
+                    ],
+                  ),
                 ),
                 _Section(
                   title: '配置备份',
@@ -188,6 +197,46 @@ class SettingsPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
+          Row(
+            children: [
+              Text('悬浮窗缩放', style: TextStyle(fontSize: 13.5, color: p.text)),
+              const Spacer(),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final preset in kFloatingScalePresets)
+                    ChoiceChip(
+                      label: Text(preset.label),
+                      selected:
+                          (controller.floatingScale - preset.scale).abs() <
+                              0.03,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      labelStyle: AppTheme.monoStyle(
+                        fontSize: 11.5,
+                        color: (controller.floatingScale - preset.scale).abs() <
+                                0.03
+                            ? p.brand
+                            : p.textDim,
+                      ),
+                      selectedColor: p.brand.withValues(
+                        alpha: p.isDark ? 0.24 : 0.14,
+                      ),
+                      backgroundColor: p.surfaceHigh,
+                      side: BorderSide(
+                        color: (controller.floatingScale - preset.scale).abs() <
+                                0.03
+                            ? p.brand
+                            : p.outline,
+                      ),
+                      onSelected: (_) =>
+                          controller.setFloatingScale(preset.scale),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
@@ -222,6 +271,14 @@ class SettingsPage extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _switchRow(
+          context,
+          title: '默认关闭临时端口（≥ $kEphemeralPortStart）',
+          subtitle: '自动跳过系统动态/临时监听端口，避免误映射大量临时口；仍可在详情页手动开启',
+          value: controller.skipEphemeralPorts,
+          onChanged: controller.setSkipEphemeralPorts,
+        ),
+        const Divider(height: 20),
         Row(
           children: [
             Expanded(
@@ -720,6 +777,143 @@ class SettingsPage extends StatelessWidget {
       ),
       value: value,
       onChanged: onChanged,
+    );
+  }
+}
+
+class _SecretStorageSelector extends StatefulWidget {
+  const _SecretStorageSelector({required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<_SecretStorageSelector> createState() => _SecretStorageSelectorState();
+}
+
+class _SecretStorageSelectorState extends State<_SecretStorageSelector> {
+  bool _migrating = false;
+  String? _status;
+  bool _error = false;
+
+  Future<void> _switchMode(SecretStorageMode target) async {
+    if (_migrating || target == widget.controller.secretStorageMode) return;
+    setState(() {
+      _migrating = true;
+      _error = false;
+      _status = '正在迁移现有 SSH 密码与私钥…';
+    });
+    try {
+      await widget.controller.setSecretStorageMode(target);
+      if (!mounted) return;
+      setState(() {
+        _migrating = false;
+        _status = target == SecretStorageMode.system
+            ? '已切换至 ${SystemCredentialVault.platformBackendName}，本地明文已清除'
+            : '已切换至本地明文文件存储，系统密码库旧记录已清理';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _migrating = false;
+        _error = true;
+        _status = '$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final mode = widget.controller.secretStorageMode;
+    final secretsPath = widget.controller.store.secretsFilePath;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              'SSH 密码与私钥存储方式',
+              style: TextStyle(fontSize: 14.5, color: p.text),
+            ),
+            if (_migrating) ...[
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: p.brand,
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          mode == SecretStorageMode.system
+              ? '使用 ${SystemCredentialVault.platformBackendName} 安全托管密码与私钥。切换时会自动迁移已有凭据。'
+              : '直接以明文 JSON 存储在本地应用数据目录（不弹系统钥匙串权限框，依赖系统目录权限保护）。',
+          style: TextStyle(fontSize: 12, color: p.textDim, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<SecretStorageMode>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                value: SecretStorageMode.system,
+                label: Text('系统密码管理'),
+                icon: Icon(Icons.lock_outline_rounded, size: 16),
+              ),
+              ButtonSegment(
+                value: SecretStorageMode.plaintext,
+                label: Text('直接明文存储'),
+                icon: Icon(Icons.description_outlined, size: 16),
+              ),
+            ],
+            selected: {mode},
+            onSelectionChanged:
+                _migrating ? null : (v) => _switchMode(v.first),
+          ),
+        ),
+        if (mode == SecretStorageMode.plaintext && secretsPath != null) ...[
+          const SizedBox(height: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: secretsPath));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('已复制凭据文件路径'),
+                  duration: Duration(milliseconds: 1200),
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Text(
+                '路径：$secretsPath',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTheme.monoStyle(fontSize: 11, color: p.accent),
+              ),
+            ),
+          ),
+        ],
+        if (_status != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _status!,
+            style: TextStyle(
+              fontSize: 12,
+              color: _error ? p.danger : p.success,
+              height: 1.45,
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

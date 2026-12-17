@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../core/net_info.dart';
 import '../core/ssh_config_parser.dart';
 import '../core/ssh_engine.dart';
+import '../data/credential_vault.dart';
 import '../models.dart';
+import '../state/controller.dart';
 import '../theme.dart';
 import 'widgets.dart';
 
@@ -87,8 +90,35 @@ class _ProfileSheetState extends State<ProfileSheet> {
   bool _revealPassphrase = false;
   bool _saving = false;
   bool _testing = false;
+  bool _switchingSecretMode = false;
   ConnectionTestResult? _testResult;
   String? _error;
+
+  AppController? _maybeController(BuildContext context) {
+    try {
+      return context.watch<AppController>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _switchSecretMode(
+    AppController controller,
+    SecretStorageMode mode,
+  ) async {
+    if (_switchingSecretMode || controller.secretStorageMode == mode) return;
+    setState(() {
+      _switchingSecretMode = true;
+      _error = null;
+    });
+    try {
+      await controller.setSecretStorageMode(mode);
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _switchingSecretMode = false);
+    }
+  }
 
   List<LocalPrivateKey> _localKeys = const [];
 
@@ -456,6 +486,65 @@ class _ProfileSheetState extends State<ProfileSheet> {
                               ),
                             ],
                           ),
+                  ),
+                  const SizedBox(height: 12),
+                  // 凭据存储方式快捷切换（系统密码管理 / 直接明文存储）
+                  Builder(
+                    builder: (context) {
+                      final ctrl = _maybeController(context);
+                      if (ctrl == null) return const SizedBox.shrink();
+                      final mode = ctrl.secretStorageMode;
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.surfaceHigh,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: p.outline),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              mode == SecretStorageMode.system
+                                  ? Icons.lock_outline_rounded
+                                  : Icons.description_outlined,
+                              size: 16,
+                              color: mode == SecretStorageMode.system
+                                  ? p.success
+                                  : p.textDim,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                mode == SecretStorageMode.system
+                                    ? '凭据存储：系统密码管理'
+                                    : '凭据存储：直接明文存储',
+                                style: TextStyle(fontSize: 12.5, color: p.text),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _switchingSecretMode
+                                  ? null
+                                  : () => _switchSecretMode(
+                                        ctrl,
+                                        mode == SecretStorageMode.system
+                                            ? SecretStorageMode.plaintext
+                                            : SecretStorageMode.system,
+                                      ),
+                              child: Text(
+                                _switchingSecretMode
+                                    ? '迁移中…'
+                                    : (mode == SecretStorageMode.system
+                                        ? '改为明文'
+                                        : '改用系统管理'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                   const SizedBox(height: 14),
                   // 测试结果条

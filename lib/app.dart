@@ -86,6 +86,7 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   Brightness? _windowBrightness;
   String? _lastTraySignature;
   Rect? _savedNormalBounds;
+  FloatingPanelMode _floatingPanelMode = FloatingPanelMode.compact;
   bool _switchingWindow = false;
 
   @override
@@ -94,6 +95,7 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     _controller = context.read<AppController>();
     _controller.confirmHostKeyChange = _confirmHostKeyChange;
     _controller.onToggleFloatingMode = _applyFloatingMode;
+    _controller.onFloatingScaleChanged = _applyFloatingScale;
     if (isDesktop) {
       _controller.addListener(_refreshTrayMenu);
       lanIpv4Notifier.addListener(_refreshTrayMenu);
@@ -206,14 +208,19 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
           }
           _savedNormalBounds = await windowManager.getBounds();
         } catch (_) {}
+        _floatingPanelMode = FloatingPanelMode.compact;
+        final compactSize = floatingWindowSizeFor(
+          _floatingPanelMode,
+          _controller.floatingScale,
+        );
         await windowManager.setTitleBarStyle(
           TitleBarStyle.hidden,
           windowButtonVisibility: false,
         );
-        await windowManager.setMinimumSize(kFloatingCompactSize);
+        await windowManager.setMinimumSize(const Size(180, 36));
         await windowManager.setResizable(false);
         await windowManager.setAlwaysOnTop(true);
-        await windowManager.setSize(kFloatingCompactSize);
+        await windowManager.setSize(compactSize);
         final savedPos = _controller.store.floatingPosition;
         if (savedPos != null &&
             savedPos.$1 >= -20 &&
@@ -263,11 +270,22 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     }
   }
 
-  Future<void> _onFloatingExpandedChanged(bool expanded) async {
+  Future<void> _onFloatingModeChanged(FloatingPanelMode mode) async {
+    _floatingPanelMode = mode;
     if (!isDesktop || !_controller.floatingMode) return;
     try {
       await windowManager.setSize(
-        expanded ? kFloatingExpandedSize : kFloatingCompactSize,
+        floatingWindowSizeFor(mode, _controller.floatingScale),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _applyFloatingScale(double scale) async {
+    _refreshTrayMenu(force: true);
+    if (!isDesktop || !_controller.floatingMode) return;
+    try {
+      await windowManager.setSize(
+        floatingWindowSizeFor(_floatingPanelMode, scale),
       );
     } catch (_) {}
   }
@@ -288,10 +306,13 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     final activeTunnels = _controller.activeTunnelCount;
     final total = sessions.length;
     final floating = _controller.floatingMode;
+    final floatingScale = _controller.floatingScale;
     final lanIp = lanIpv4Notifier.value;
 
     final sigBuf = StringBuffer()
-      ..write('$total|$online|$anyActive|$activeTunnels|$floating|$lanIp|');
+      ..write(
+        '$total|$online|$anyActive|$activeTunnels|$floating|${floatingScale.toStringAsFixed(2)}|$lanIp|',
+      );
     for (final s in sessions) {
       sigBuf.write(
         '${s.profile.id}:${s.profile.name}:${s.state.name}:${s.profile.localBindAddress}:',
@@ -414,6 +435,19 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
           checked: floating,
           onClick: (_) => _controller.setFloatingMode(!_controller.floatingMode),
         ),
+        MenuItem.submenu(
+          label: '悬浮窗缩放（${(floatingScale * 100).round()}%）',
+          submenu: Menu(
+            items: [
+              for (final preset in kFloatingScalePresets)
+                MenuItem.checkbox(
+                  label: preset.label,
+                  checked: (floatingScale - preset.scale).abs() < 0.03,
+                  onClick: (_) => _controller.setFloatingScale(preset.scale),
+                ),
+            ],
+          ),
+        ),
         MenuItem.separator(),
         MenuItem.submenu(
           label: total == 0 ? '节点' : '节点（在线 $online/$total）',
@@ -495,6 +529,9 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   void dispose() {
     if (_controller.onToggleFloatingMode == _applyFloatingMode) {
       _controller.onToggleFloatingMode = null;
+    }
+    if (_controller.onFloatingScaleChanged == _applyFloatingScale) {
+      _controller.onFloatingScaleChanged = null;
     }
     if (isDesktop) {
       _controller.removeListener(_refreshTrayMenu);
@@ -616,7 +653,7 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
         if (floating) {
           return FloatingOverlayView(
             onRestoreMain: () => _controller.setFloatingMode(false),
-            onExpandedChanged: _onFloatingExpandedChanged,
+            onModeChanged: _onFloatingModeChanged,
             onHideToTray: _hideToTray,
             onExit: _exit,
           );

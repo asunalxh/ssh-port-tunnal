@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ssh_tunnal/app.dart';
 import 'package:ssh_tunnal/core/autostart.dart';
 import 'package:ssh_tunnal/core/ssh_session.dart';
+import 'package:ssh_tunnal/data/credential_vault.dart';
 import 'package:ssh_tunnal/data/store.dart';
 import 'package:ssh_tunnal/models.dart';
 import 'package:ssh_tunnal/state/controller.dart';
@@ -27,7 +28,7 @@ Future<AppController> buildController(List<SshProfile> profiles) async {
       profiles.map((p) => p.encode()).toList(),
     );
   }
-  final controller = AppController(Store(prefs, null, <String, String>{}));
+  final controller = AppController(Store(prefs, null, <String, dynamic>{}));
   await controller.init();
   return controller;
 }
@@ -42,8 +43,9 @@ Widget wrap(AppController controller, Widget child) {
 void main() {
   setUpAll(() {
     TestWidgetsFlutterBinding.ensureInitialized();
-    // FakeAsync 环境下子进程调用不会完成，关闭系统自启探测。
+    // FakeAsync 环境下子进程调用不会完成，关闭系统自启与系统密码库探测。
     Autostart.systemProbe = false;
+    SystemCredentialVault.systemProbe = false;
   });
 
   testWidgets('首页空状态渲染', (tester) async {
@@ -126,6 +128,9 @@ void main() {
     expect(find.text('浅色'), findsOneWidget);
     expect(find.text('深色'), findsOneWidget);
     expect(find.text('默认关闭的端口'), findsOneWidget);
+    expect(find.text('默认关闭临时端口（≥ 32768）'), findsOneWidget);
+    expect(find.text('系统密码管理'), findsOneWidget);
+    expect(find.text('直接明文存储'), findsOneWidget);
     expect(find.text('22'), findsOneWidget);
     expect(find.text('开机自启动'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -308,7 +313,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('悬浮窗迷你态与展开态无溢出渲染', (tester) async {
+  testWidgets('悬浮窗迷你态、内置缩放菜单与展开态无溢出渲染', (tester) async {
     final controller = await buildController([
       SshProfile(
         id: 'flt-1',
@@ -320,32 +325,47 @@ void main() {
     ]);
     addTearDown(controller.dispose);
 
-    // 迷你悬浮条尺寸测试
-    tester.view.physicalSize = kFloatingCompactSize;
+    // 1. 迷你 85% 缩放尺寸测试
+    await controller.setFloatingScale(0.85);
+    tester.view.physicalSize =
+        floatingWindowSizeFor(FloatingPanelMode.compact, 0.85);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    var expandedNotified = false;
+    FloatingPanelMode? lastMode;
     await tester.pumpWidget(
       wrap(
         controller,
         FloatingOverlayView(
           onRestoreMain: () {},
-          onExpandedChanged: (v) => expandedNotified = v,
+          onModeChanged: (m) => lastMode = m,
           onHideToTray: () {},
           onExit: () {},
         ),
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('0 隧道'), findsOneWidget);
+    expect(find.text('0/1'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // 展开快捷控制面板尺寸测试
-    tester.view.physicalSize = kFloatingExpandedSize;
+    // 2. 点击内置缩放/快捷菜单按钮并切换 115% 缩放
+    tester.view.physicalSize =
+        floatingWindowSizeFor(FloatingPanelMode.menu, 0.85);
+    await tester.tap(find.byIcon(Icons.tune_rounded));
+    await tester.pumpAndSettle();
+    expect(lastMode, FloatingPanelMode.menu);
+    expect(find.text('悬浮窗缩放'), findsOneWidget);
+    await tester.tap(find.text('115%'));
+    await tester.pumpAndSettle();
+    expect(controller.floatingScale, closeTo(1.15, 0.001));
+    expect(tester.takeException(), isNull);
+
+    // 3. 展开节点与端口面板测试
+    tester.view.physicalSize =
+        floatingWindowSizeFor(FloatingPanelMode.expanded, 1.15);
     await tester.tap(find.byIcon(Icons.expand_more_rounded));
     await tester.pumpAndSettle();
-    expect(expandedNotified, isTrue);
+    expect(lastMode, FloatingPanelMode.expanded);
     expect(find.text('云主机'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -406,5 +426,64 @@ void main() {
     await controller.setCloseBehavior(CloseWindowBehavior.floating);
     expect(controller.closeBehavior, CloseWindowBehavior.floating);
     expect(controller.store.closeBehavior, 'floating');
+  });
+
+  test('临时端口默认识别与关闭开关持久化生效', () async {
+    expect(isEphemeralPort(8080), isFalse);
+    expect(isEphemeralPort(32767), isFalse);
+    expect(isEphemeralPort(32768), isTrue);
+    expect(isEphemeralPort(54321), isTrue);
+
+    final controller = await buildController(const []);
+    addTearDown(controller.dispose);
+    expect(controller.skipEphemeralPorts, isTrue);
+
+    await controller.setSkipEphemeralPorts(false);
+    expect(controller.skipEphemeralPorts, isFalse);
+    expect(controller.store.skipEphemeralPorts, isFalse);
+  });
+
+  test('SSH 密钥在明文存储与系统密码管理间无损迁移', () async {
+    final mockVault = <String, String>{};
+    SystemCredentialVault.mockStorage = mockVault;
+    addTearDown(() => SystemCredentialVault.mockStorage = null);
+
+    final controller = await buildController(const []);
+    addTearDown(controller.dispose);
+
+    final profile = SshProfile(
+      id: 'sec-1',
+      name: '密钥节点',
+      host: '10.0.0.99',
+      username: 'root',
+      authMode: AuthMode.key,
+    );
+    const secrets = SshSecrets(
+      privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----',
+      passphrase: 'pass',
+    );
+    await controller.saveProfile(profile, secrets);
+
+    // 默认明文模式
+    expect(controller.secretStorageMode, SecretStorageMode.plaintext);
+    expect(mockVault, isEmpty);
+    final loadedPlain = await controller.secretsFor('sec-1');
+    expect(loadedPlain.privateKey, secrets.privateKey);
+    expect(loadedPlain.passphrase, 'pass');
+
+    // 迁移到系统密码管理
+    await controller.setSecretStorageMode(SecretStorageMode.system);
+    expect(controller.secretStorageMode, SecretStorageMode.system);
+    expect(mockVault.containsKey('sec-1'), isTrue);
+    final loadedSys = await controller.secretsFor('sec-1');
+    expect(loadedSys.privateKey, secrets.privateKey);
+    expect(loadedSys.passphrase, 'pass');
+
+    // 迁回明文存储并清理系统密码库
+    await controller.setSecretStorageMode(SecretStorageMode.plaintext);
+    expect(controller.secretStorageMode, SecretStorageMode.plaintext);
+    expect(mockVault, isEmpty);
+    final loadedBack = await controller.secretsFor('sec-1');
+    expect(loadedBack.privateKey, secrets.privateKey);
   });
 }

@@ -6,6 +6,13 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
+import 'credential_vault.dart';
+
+/// 临时端口起始阈值（覆盖 Linux 32768-60999 与 IANA/Windows/macOS 49152-65535）。
+const int kEphemeralPortStart = 32768;
+
+/// 判断端口号是否属于操作系统临时（动态）端口范围。
+bool isEphemeralPort(int port) => port >= kEphemeralPortStart;
 
 /// 已信任主机指纹记录。
 class KnownHostEntry {
@@ -17,12 +24,17 @@ class KnownHostEntry {
 
 /// 配置与凭据持久化。
 ///
-/// 普通配置写在 [SharedPreferences]，密码/私钥写在 App 数据目录下的
-/// `secrets.json`。**不使用系统钥匙串**（macOS 上会反复弹权限框），
-/// 因此该文件只是做了一层轻量混淆，并非真正的加密；其安全性依赖
-/// 应用数据目录的访问权限（macOS 沙盒容器为 0700）。
+/// 普通配置写在 [SharedPreferences]；SSH 密码与私钥支持两种存储模式：
+/// - [SecretStorageMode.system]：写入系统原生密码管理器（Windows 凭据管理器 /
+///   macOS 钥匙串 / Linux 密钥环）；
+/// - [SecretStorageMode.plaintext]：以明文 JSON 写入应用数据目录的 `secrets.json`
+///   （兼容读取旧版轻量混淆格式）。
 class Store {
-  Store(this._prefs, this._secretsFile, this._secrets);
+  Store(
+    this._prefs,
+    this._secretsFile,
+    Map<String, dynamic> plainSecrets,
+  ) : _plainSecrets = Map<String, dynamic>.from(plainSecrets);
 
   static const String _kProfiles = 'profiles';
   static const String _kAutostart = 'autostart';
@@ -31,35 +43,40 @@ class Store {
   static const String _kHostKeyPrefix = 'hostkey:';
   static const String _kThemeMode = 'theme_mode';
   static const String _kDefaultOffPorts = 'default_off_ports';
+  static const String _kSkipEphemeralPorts = 'skip_ephemeral_ports';
   static const String _kUpdateToken = 'update_token';
   static const String _kIdleTimeout = 'idle_timeout_minutes';
   static const String _kCloseBehavior = 'close_behavior';
   static const String _kCompactPortView = 'compact_port_view';
   static const String _kFloatingX = 'floating_x';
   static const String _kFloatingY = 'floating_y';
+  static const String _kFloatingScale = 'floating_scale';
+  static const String _kSecretStorageMode = 'secret_storage_mode';
   static const String _kSecretsFileName = 'secrets.json';
 
-  /// 轻量混淆用的固定密钥（防止文件被直接肉眼读走，不构成加密）。
-  static const String _obfuscationKey = 'ssh-tunnal-local-secret-v1';
+  /// 仅用于向后兼容读取旧版本混淆过的 `secrets.json`。
+  static const String _legacyObfuscationKey = 'ssh-tunnal-local-secret-v1';
 
   final SharedPreferences _prefs;
   final File? _secretsFile;
 
-  /// profileId -> 混淆后的 [SshSecrets] JSON。
-  final Map<String, String> _secrets;
+  /// profileId -> 明文 [SshSecrets]（或旧版混淆字符串，由 [_decodeEntry] 自动兼容）。
+  final Map<String, dynamic> _plainSecrets;
+
+  String? get secretsFilePath => _secretsFile?.path;
 
   static Future<Store> open() async {
     final prefs = await SharedPreferences.getInstance();
     File? file;
-    final secrets = <String, String>{};
+    final secrets = <String, dynamic>{};
     try {
       final dir = await getApplicationSupportDirectory();
-      file = File('${dir.path}/$_kSecretsFileName');
+      file = File('${dir.path}${Platform.pathSeparator}$_kSecretsFileName');
       if (await file.exists()) {
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is Map) {
           decoded.forEach((key, value) {
-            secrets['$key'] = '$value';
+            secrets['$key'] = value;
           });
         }
       }
@@ -132,48 +149,151 @@ class Store {
 
   // ----------------------------------------------------------------- secrets
 
-  Future<SshSecrets> loadSecrets(String profileId) async {
-    final raw = _secrets[profileId];
-    if (raw == null || raw.isEmpty) return const SshSecrets();
-    try {
-      return SshSecrets.fromJson(
-        jsonDecode(_deobfuscate(raw)) as Map<String, dynamic>,
-      );
-    } catch (_) {
-      return const SshSecrets();
+  SecretStorageMode get secretStorageMode {
+    switch (_prefs.getString(_kSecretStorageMode)) {
+      case 'system':
+        return SecretStorageMode.system;
+      default:
+        return SecretStorageMode.plaintext;
     }
   }
 
+  Future<void> setSecretStorageMode(SecretStorageMode mode) =>
+      _prefs.setString(_kSecretStorageMode, mode.name);
+
+  Future<SshSecrets> loadSecrets(String profileId) async {
+    if (secretStorageMode == SecretStorageMode.system) {
+      try {
+        final raw = await SystemCredentialVault.read(profileId);
+        if (raw != null && raw.isNotEmpty) {
+          return SshSecrets.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+        }
+      } catch (_) {}
+      // 兜底：若系统密码库里尚未迁移，尝试读取本地旧凭据。
+      return _loadPlainEntry(profileId);
+    }
+    return _loadPlainEntry(profileId);
+  }
+
   Future<void> saveSecrets(String profileId, SshSecrets secrets) async {
-    _secrets[profileId] = _obfuscate(jsonEncode(secrets.toJson()));
-    await _flushSecrets();
+    if (secretStorageMode == SecretStorageMode.system) {
+      if (secrets.hasAnything) {
+        await SystemCredentialVault.write(
+          profileId,
+          jsonEncode(secrets.toJson()),
+        );
+      } else {
+        await SystemCredentialVault.delete(profileId);
+      }
+      // 切换到系统密码管理后确保本地明文文件不再留存该条目。
+      if (_plainSecrets.remove(profileId) != null) {
+        await _flushPlainSecrets();
+      }
+      return;
+    }
+    if (secrets.hasAnything) {
+      _plainSecrets[profileId] = secrets.toJson();
+    } else {
+      _plainSecrets.remove(profileId);
+    }
+    await _flushPlainSecrets();
   }
 
   Future<void> deleteSecrets(String profileId) async {
-    _secrets.remove(profileId);
-    await _flushSecrets();
+    if (_plainSecrets.remove(profileId) != null) {
+      await _flushPlainSecrets();
+    }
+    try {
+      await SystemCredentialVault.delete(profileId);
+    } catch (_) {}
   }
 
-  Future<void> _flushSecrets() async {
+  /// 在「系统密码管理」与「直接明文存储」之间无缝迁移全部节点的凭据。
+  ///
+  /// 写入目标存储失败时不会删除源凭据，确保零数据丢失。
+  Future<void> migrateSecretStorage(
+    SecretStorageMode target,
+    List<String> profileIds,
+  ) async {
+    final current = secretStorageMode;
+    if (current == target) return;
+
+    if (target == SecretStorageMode.system) {
+      final ok = await SystemCredentialVault.isAvailable();
+      if (!ok) {
+        throw StateError(
+          '${SystemCredentialVault.platformBackendName}不可用，无法切换到系统密码管理',
+        );
+      }
+    }
+
+    // 1. 先从当前存储读取全部凭据快照
+    final snapshot = <String, SshSecrets>{};
+    for (final id in profileIds) {
+      final s = await loadSecrets(id);
+      if (s.hasAnything) snapshot[id] = s;
+    }
+
+    // 2. 写入新存储后端
+    if (target == SecretStorageMode.system) {
+      for (final entry in snapshot.entries) {
+        await SystemCredentialVault.write(
+          entry.key,
+          jsonEncode(entry.value.toJson()),
+        );
+      }
+      await setSecretStorageMode(target);
+      // 3. 确认全部写入成功后清空本地明文文件
+      _plainSecrets.clear();
+      await _flushPlainSecrets();
+    } else {
+      for (final entry in snapshot.entries) {
+        _plainSecrets[entry.key] = entry.value.toJson();
+      }
+      await _flushPlainSecrets();
+      await setSecretStorageMode(target);
+      // 3. 清理系统密码库里的旧条目
+      for (final id in snapshot.keys) {
+        try {
+          await SystemCredentialVault.delete(id);
+        } catch (_) {}
+      }
+    }
+  }
+
+  SshSecrets _loadPlainEntry(String profileId) {
+    final raw = _plainSecrets[profileId];
+    if (raw == null) return const SshSecrets();
+    try {
+      if (raw is Map) {
+        return SshSecrets.fromJson(raw.cast<String, dynamic>());
+      }
+      if (raw is String && raw.isNotEmpty) {
+        final trimmed = raw.trim();
+        if (trimmed.startsWith('{')) {
+          return SshSecrets.fromJson(
+            jsonDecode(trimmed) as Map<String, dynamic>,
+          );
+        }
+        return SshSecrets.fromJson(
+          jsonDecode(_deobfuscateLegacy(trimmed)) as Map<String, dynamic>,
+        );
+      }
+    } catch (_) {}
+    return const SshSecrets();
+  }
+
+  Future<void> _flushPlainSecrets() async {
     final file = _secretsFile;
     if (file == null) return;
     await file.parent.create(recursive: true);
-    await file.writeAsString(jsonEncode(_secrets), flush: true);
+    const encoder = JsonEncoder.withIndent('  ');
+    await file.writeAsString(encoder.convert(_plainSecrets), flush: true);
   }
 
-  String _obfuscate(String value) {
-    final data = utf8.encode(value);
-    final key = utf8.encode(_obfuscationKey);
-    final out = List<int>.generate(
-      data.length,
-      (i) => data[i] ^ key[i % key.length],
-    );
-    return base64Encode(out);
-  }
-
-  String _deobfuscate(String value) {
+  String _deobfuscateLegacy(String value) {
     final data = base64Decode(value);
-    final key = utf8.encode(_obfuscationKey);
+    final key = utf8.encode(_legacyObfuscationKey);
     final out = List<int>.generate(
       data.length,
       (i) => data[i] ^ key[i % key.length],
@@ -270,6 +390,11 @@ class Store {
     );
   }
 
+  /// 默认不自动转发操作系统临时端口（>= 32768），默认开启。
+  bool get skipEphemeralPorts => _prefs.getBool(_kSkipEphemeralPorts) ?? true;
+  Future<void> setSkipEphemeralPorts(bool value) =>
+      _prefs.setBool(_kSkipEphemeralPorts, value);
+
   /// 访问私有仓库 Release 用的 GitHub Token（可空）。
   String get updateToken => _prefs.getString(_kUpdateToken) ?? '';
   Future<void> setUpdateToken(String value) =>
@@ -281,7 +406,6 @@ class Store {
       _prefs.setInt(_kIdleTimeout, value);
 
   /// 关闭主窗口时的行为：`'tray'`（默认）/ `'floating'` / `'exit'`。
-  /// 兼容旧版本的 `minimize_to_tray` 开关。
   String get closeBehavior {
     final stored = _prefs.getString(_kCloseBehavior);
     if (stored != null &&
@@ -313,4 +437,13 @@ class Store {
     await _prefs.setDouble(_kFloatingX, x);
     await _prefs.setDouble(_kFloatingY, y);
   }
+
+  /// 悬浮窗缩放比例（0.85 / 1.0 / 1.15 / 1.3），默认 1.0。
+  double get floatingScale {
+    final v = _prefs.getDouble(_kFloatingScale) ?? 1.0;
+    return v.clamp(0.75, 1.5);
+  }
+
+  Future<void> setFloatingScale(double value) =>
+      _prefs.setDouble(_kFloatingScale, value.clamp(0.75, 1.5));
 }

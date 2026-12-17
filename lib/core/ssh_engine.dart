@@ -614,6 +614,7 @@ class _Engine {
 
   SshProfile? _profile;
   Set<int> _defaultOffPorts = <int>{};
+  bool _skipEphemeralPorts = true;
   int _idleTimeoutMinutes = 0;
   SshSecrets _secrets = const SshSecrets();
 
@@ -927,6 +928,8 @@ class _Engine {
     if (ports is List) {
       _defaultOffPorts = ports.map((e) => (e as num).toInt()).toSet();
     }
+    final skipEph = msg['skipEphemeralPorts'];
+    if (skipEph is bool) _skipEphemeralPorts = skipEph;
     final idle = msg['idleTimeoutMinutes'];
     if (idle is num) _idleTimeoutMinutes = idle.toInt();
   }
@@ -1529,8 +1532,9 @@ class _Engine {
       seen.add(remote.port);
       final rule = _ensureRule(
         remote.port,
-        defaultEnabled:
-            profile.autoForward && !_defaultOffPorts.contains(remote.port),
+        defaultEnabled: profile.autoForward &&
+            !_defaultOffPorts.contains(remote.port) &&
+            !(_skipEphemeralPorts && remote.port >= 32768),
       );
       // 手动规则的自定义 remoteHost 不被扫描结果覆盖。
       if (!rule.manual) {
