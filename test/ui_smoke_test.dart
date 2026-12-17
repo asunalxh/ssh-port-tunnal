@@ -313,7 +313,13 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('悬浮窗迷你态、内置缩放菜单与展开态无溢出渲染', (tester) async {
+  testWidgets('圆形悬浮球速度展示、展开菜单、缩放切换与完整面板无溢出渲染', (tester) async {
+    expect(formatOrbSpeed(0), '0B');
+    expect(formatOrbSpeed(512), '512B');
+    expect(formatOrbSpeed(1536), '1.5K');
+    expect(formatOrbSpeed(128 * 1024), '128K');
+    expect(formatOrbSpeed((1.5 * 1024 * 1024).round()), '1.5M');
+
     final controller = await buildController([
       SshProfile(
         id: 'flt-1',
@@ -325,7 +331,7 @@ void main() {
     ]);
     addTearDown(controller.dispose);
 
-    // 1. 迷你 85% 缩放尺寸测试
+    // 1. 圆形悬浮球 85% 缩放（未连接态）
     await controller.setFloatingScale(0.85);
     tester.view.physicalSize =
         floatingWindowSizeFor(FloatingPanelMode.compact, 0.85);
@@ -345,26 +351,44 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('0 B/s'), findsOneWidget);
     expect(find.text('0/1'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // 2. 点击内置缩放/快捷菜单按钮并切换 115% 缩放
+    // 2. 在线态实时速度展示
+    final session = controller.sessions.single;
+    session
+      ..state = LinkState.online
+      ..bytesDownPerSec = (1.5 * 1024 * 1024).round()
+      ..bytesUpPerSec = 128 * 1024;
+    session.tunnels.single.active = true;
+    session.traffic.value++;
+    controller.notifyListeners();
+    await tester.pump();
+    expect(find.text('↓1.5M'), findsOneWidget);
+    expect(find.text('↑128K'), findsOneWidget);
+    expect(find.text('1口'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 3. 单击圆形球展开菜单并切换 115% 缩放
+    await tester.tap(find.text('↓1.5M'));
     tester.view.physicalSize =
         floatingWindowSizeFor(FloatingPanelMode.menu, 0.85);
-    await tester.tap(find.byIcon(Icons.tune_rounded));
     await tester.pumpAndSettle();
     expect(lastMode, FloatingPanelMode.menu);
     expect(find.text('悬浮窗缩放'), findsOneWidget);
     await tester.tap(find.text('115%'));
+    tester.view.physicalSize =
+        floatingWindowSizeFor(FloatingPanelMode.menu, 1.15);
     await tester.pumpAndSettle();
     expect(controller.floatingScale, closeTo(1.15, 0.001));
     expect(tester.takeException(), isNull);
 
-    // 3. 展开节点与端口面板测试
+    // 4. 从展开菜单进入节点与活动端口完整面板（在线节点 StatusDot 有呼吸循环动画，用 pump 验证）
+    await tester.tap(find.text('展开节点与活动端口面板'));
     tester.view.physicalSize =
         floatingWindowSizeFor(FloatingPanelMode.expanded, 1.15);
-    await tester.tap(find.byIcon(Icons.expand_more_rounded));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(lastMode, FloatingPanelMode.expanded);
     expect(find.text('云主机'), findsOneWidget);
     expect(tester.takeException(), isNull);

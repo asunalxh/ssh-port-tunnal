@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 import 'core/autostart.dart';
 import 'core/net_info.dart';
 import 'core/ssh_session.dart';
+import 'core/window_shape.dart';
 import 'state/controller.dart';
 import 'theme.dart';
 import 'ui/context_menu.dart';
@@ -213,11 +214,22 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
           _floatingPanelMode,
           _controller.floatingScale,
         );
-        await windowManager.setTitleBarStyle(
-          TitleBarStyle.hidden,
-          windowButtonVisibility: false,
-        );
-        await windowManager.setMinimumSize(const Size(180, 36));
+        if (Platform.isMacOS) {
+          // macOS 上 setTitleBarStyle(hidden) 会把 isOpaque 设为 false，保证圆球外角完全透明。
+          await windowManager.setTitleBarStyle(
+            TitleBarStyle.hidden,
+            windowButtonVisibility: false,
+          );
+          await windowManager.setHasShadow(false);
+          await windowManager.setBackgroundColor(Colors.transparent);
+        } else {
+          await windowManager.setAsFrameless();
+          if (Platform.isWindows) {
+            await windowManager.setHasShadow(false);
+          }
+          await windowManager.setBackgroundColor(Colors.transparent);
+        }
+        await windowManager.setMinimumSize(const Size(56, 56));
         await windowManager.setResizable(false);
         await windowManager.setAlwaysOnTop(true);
         await windowManager.setSize(compactSize);
@@ -231,6 +243,7 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
         } else {
           await windowManager.setAlignment(Alignment.topRight);
         }
+        await _syncNativeFloatingShape();
         await windowManager.show();
         await windowManager.focus();
         _setActive(true);
@@ -240,7 +253,24 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
           await _controller.store.setFloatingPosition(pos.dx, pos.dy);
         } catch (_) {}
         await windowManager.setAlwaysOnTop(false);
-        await windowManager.setTitleBarStyle(TitleBarStyle.normal);
+        if (Platform.isWindows) {
+          // 清除圆形/圆角裁剪与 DWM Accent，确保主窗口标题栏及最小化/最大化/关闭按钮完好。
+          try {
+            final hwnd = await windowManager.getId();
+            NativeWindowShape.clear(hwnd);
+          } catch (_) {}
+          await windowManager.setTitleBarStyle(TitleBarStyle.normal);
+          await windowManager.setHasShadow(true);
+        } else {
+          final bg = _windowBrightness == Brightness.dark
+              ? AppPalette.dark.bg
+              : AppPalette.light.bg;
+          await windowManager.setBackgroundColor(bg);
+          await windowManager.setTitleBarStyle(TitleBarStyle.normal);
+          if (Platform.isMacOS) {
+            await windowManager.setHasShadow(true);
+          }
+        }
         await windowManager.setResizable(true);
         await windowManager.setMinimumSize(kWindowOptions.minimumSize!);
         final bounds = _savedNormalBounds;
@@ -253,7 +283,6 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
           await windowManager.center();
         }
         if (_windowBrightness != null) {
-          // Windows 切换标题栏样式后可能重置 DWM 深浅色，这里重新同步。
           await windowManager
               .setBrightness(_windowBrightness!)
               .catchError((Object _) {});
@@ -270,6 +299,20 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     }
   }
 
+  Future<void> _syncNativeFloatingShape() async {
+    if (!Platform.isWindows || !_controller.floatingMode) return;
+    try {
+      final hwnd = await windowManager.getId();
+      if (_floatingPanelMode == FloatingPanelMode.compact) {
+        NativeWindowShape.applyCircle(hwnd);
+      } else {
+        final dpr = mounted ? MediaQuery.devicePixelRatioOf(context) : 1.0;
+        final radiusPx = (18 * _controller.floatingScale * dpr * 2).round();
+        NativeWindowShape.applyRoundedRect(hwnd, radiusPx: radiusPx);
+      }
+    } catch (_) {}
+  }
+
   Future<void> _onFloatingModeChanged(FloatingPanelMode mode) async {
     _floatingPanelMode = mode;
     if (!isDesktop || !_controller.floatingMode) return;
@@ -277,6 +320,7 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
       await windowManager.setSize(
         floatingWindowSizeFor(mode, _controller.floatingScale),
       );
+      await _syncNativeFloatingShape();
     } catch (_) {}
   }
 
@@ -287,6 +331,7 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
       await windowManager.setSize(
         floatingWindowSizeFor(_floatingPanelMode, scale),
       );
+      await _syncNativeFloatingShape();
     } catch (_) {}
   }
 
