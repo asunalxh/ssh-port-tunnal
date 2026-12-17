@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -60,7 +61,8 @@ class Updater {
 
   String get _userAgent => 'ssh-tunnal/$kAppVersion';
 
-  bool get _hasToken => token != null && token!.trim().isNotEmpty;
+  String get _trimmedToken => token?.trim() ?? '';
+  bool get _hasToken => _trimmedToken.isNotEmpty;
 
   /// 查询最新 release。仓库没有已发布版本时返回 null。
   Future<UpdateInfo?> check() async {
@@ -97,7 +99,10 @@ class Updater {
         throw UpdaterException('GitHub 返回 HTTP ${response.statusCode}');
       }
 
-      final body = await response.transform(utf8.decoder).join();
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 20));
       final map = jsonDecode(body) as Map<String, dynamic>;
       final tag = (map['tag_name'] as String? ?? '').trim();
       final version = tag.startsWith('v') ? tag.substring(1) : tag;
@@ -121,6 +126,8 @@ class Updater {
         notes: (map['body'] as String? ?? '').trim(),
         assets: assets,
       );
+    } on TimeoutException {
+      throw const UpdaterException('连接 GitHub 超时，请检查网络或代理设置。');
     } finally {
       client.close(force: true);
     }
@@ -140,6 +147,13 @@ class Updater {
       candidates = info.assets.where(
         (a) => a.name.toLowerCase().endsWith('.dmg'),
       );
+    } else if (Platform.isLinux) {
+      candidates = info.assets.where((a) {
+        final lower = a.name.toLowerCase();
+        return lower.endsWith('.appimage') ||
+            lower.endsWith('.deb') ||
+            lower.endsWith('.tar.gz');
+      });
     } else {
       return null;
     }
@@ -162,12 +176,15 @@ class Updater {
 
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
+    var completed = false;
     try {
-      var uri = Uri.parse(asset.apiUrl.isNotEmpty ? asset.apiUrl : asset.browserUrl);
+      var uri = Uri.parse(
+        asset.apiUrl.isNotEmpty ? asset.apiUrl : asset.browserUrl,
+      );
       var withAuth = _hasToken;
 
       HttpClientResponse response;
-      for (var hop = 0; ; hop++) {
+      for (var hop = 0;; hop++) {
         final request = await client.getUrl(uri);
         request.headers
           ..set(HttpHeaders.userAgentHeader, _userAgent)
@@ -175,10 +192,10 @@ class Updater {
         if (withAuth) {
           request.headers.set(
             HttpHeaders.authorizationHeader,
-            'Bearer $token',
+            'Bearer $_trimmedToken',
           );
         }
-        response = await request.close();
+        response = await request.close().timeout(const Duration(seconds: 30));
 
         final location = response.headers.value(HttpHeaders.locationHeader);
         if (response.isRedirect && hop < 5 && location != null) {
@@ -196,20 +213,31 @@ class Updater {
         throw UpdaterException('下载失败：HTTP ${response.statusCode}');
       }
 
-      final total = response.contentLength > 0
-          ? response.contentLength
-          : asset.size;
+      final total =
+          response.contentLength > 0 ? response.contentLength : asset.size;
       final sink = file.openWrite();
       var received = 0;
-      await for (final chunk in response) {
-        sink.add(chunk);
-        received += chunk.length;
-        onProgress?.call(received, total);
+      try {
+        await for (final chunk
+            in response.timeout(const Duration(seconds: 30))) {
+          sink.add(chunk);
+          received += chunk.length;
+          onProgress?.call(received, total);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
       }
-      await sink.flush();
-      await sink.close();
+      completed = true;
+    } on TimeoutException {
+      throw const UpdaterException('下载超时，请稍后重试。');
     } finally {
       client.close(force: true);
+      if (!completed) {
+        try {
+          await dir.delete(recursive: true);
+        } catch (_) {}
+      }
     }
     return file;
   }
@@ -224,6 +252,8 @@ class Updater {
       );
     } else if (Platform.isMacOS) {
       await Process.start('open', <String>[file.path]);
+    } else if (Platform.isLinux) {
+      await Process.start('xdg-open', <String>[file.parent.path]);
     } else {
       throw const UpdaterException('当前平台不支持自动安装，请手动打开下载的文件');
     }
@@ -233,7 +263,7 @@ class Updater {
     if (_hasToken) {
       request.headers.set(
         HttpHeaders.authorizationHeader,
-        'Bearer ${token!.trim()}',
+        'Bearer $_trimmedToken',
       );
     }
   }

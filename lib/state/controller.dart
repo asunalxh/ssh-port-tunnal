@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show ThemeMode;
 
-import '../data/store.dart';
-import '../models.dart';
 import '../core/autostart.dart';
 import '../core/ssh_session.dart';
+import '../data/store.dart';
+import '../models.dart';
 
 /// 应用级状态：配置列表、全局开关、以及每条配置对应的 [SshSession]。
 class AppController extends ChangeNotifier {
@@ -14,6 +14,9 @@ class AppController extends ChangeNotifier {
 
   final Store store;
   final List<SshSession> sessions = <SshSession>[];
+
+  /// 全局聚合流量/速率通知，与 [notifyListeners] 分离，避免每秒触发整棵树重建。
+  final ValueNotifier<int> globalTraffic = ValueNotifier<int>(0);
 
   /// 主机指纹与记录不一致时询问用户是否信任新指纹；未设置则一律拒绝。
   Future<bool> Function(String host, int port, String fingerprint)?
@@ -27,10 +30,14 @@ class AppController extends ChangeNotifier {
   String updateToken = '';
   int idleTimeoutMinutes = 0;
 
+  void _onSessionTraffic() {
+    globalTraffic.value++;
+  }
+
   Future<void> init() async {
     autostart = store.autostart;
     // 与系统实际状态对齐（用户可能在外部增删了登录项）。
-    if (isDesktop) {
+    if (isDesktop && Autostart.systemProbe) {
       final actual = await Autostart.isEnabled();
       if (actual != autostart) {
         autostart = actual;
@@ -65,6 +72,7 @@ class AppController extends ChangeNotifier {
       onProfileDirty: persistProfiles,
     );
     session.addListener(notifyListeners);
+    session.traffic.addListener(_onSessionTraffic);
     session.defaultOffPorts = defaultOffPorts;
     session.idleTimeoutMinutes = idleTimeoutMinutes;
     sessions.add(session);
@@ -121,10 +129,58 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<SshProfile?> duplicateProfile(String id) async {
+    final source = sessionById(id);
+    if (source == null) return null;
+    final newId = DateTime.now().microsecondsSinceEpoch.toString();
+    final copy = source.profile.duplicateWithId(newId);
+    final secrets = await store.loadSecrets(id);
+    await saveProfile(copy, secrets);
+    return copy;
+  }
+
+  Future<int> importProfiles(List<SshProfile> incoming) async {
+    var added = 0;
+    final existingIds = sessions.map((s) => s.profile.id).toSet();
+    for (final item in incoming) {
+      var id = item.id;
+      if (existingIds.contains(id)) {
+        id = '${DateTime.now().microsecondsSinceEpoch}-$added';
+      }
+      existingIds.add(id);
+      final profile = SshProfile(
+        id: id,
+        name: item.name.isEmpty ? item.host : item.name,
+        host: item.host,
+        port: item.port,
+        username: item.username,
+        authMode: item.authMode,
+        autoForward: item.autoForward,
+        autoConnect: item.autoConnect,
+        autoReconnect: item.autoReconnect,
+        localBindAddress: item.localBindAddress,
+        scanCommand: item.scanCommand,
+        autoScanIntervalSeconds: item.autoScanIntervalSeconds,
+        rules: item.rules.map((r) => r.copy()).toList(),
+      );
+      _attach(profile);
+      added++;
+    }
+    if (added > 0) {
+      await persistProfiles();
+      notifyListeners();
+    }
+    return added;
+  }
+
+  String exportProfilesJson() =>
+      Store.exportProfilesJson(sessions.map((s) => s.profile).toList());
+
   Future<void> removeProfile(String id) async {
     final session = sessionById(id);
     if (session == null) return;
     session.removeListener(notifyListeners);
+    session.traffic.removeListener(_onSessionTraffic);
     sessions.remove(session);
     session.dispose();
     await store.deleteSecrets(id);
@@ -149,9 +205,23 @@ class AppController extends ChangeNotifier {
       ..autoReconnect = from.autoReconnect
       ..localBindAddress = from.localBindAddress
       ..scanCommand = from.scanCommand
-      ..rules
-          .clear()
-      ..rules.addAll(from.rules);
+      ..autoScanIntervalSeconds = from.autoScanIntervalSeconds
+      ..rules.clear()
+      ..rules.addAll(from.rules.map((r) => r.copy()));
+  }
+
+  // -------------------------------------------------------------- Known Hosts
+
+  List<KnownHostEntry> listKnownHosts() => store.listKnownHosts();
+
+  Future<void> forgetKnownHost(String hostPort) async {
+    await store.forgetHostByKey(hostPort);
+    notifyListeners();
+  }
+
+  Future<void> clearKnownHosts() async {
+    await store.clearKnownHosts();
+    notifyListeners();
   }
 
   // ------------------------------------------------------------------ 全局
@@ -171,13 +241,21 @@ class AppController extends ChangeNotifier {
   Future<void> setAutostart(bool value) async {
     autostart = value;
     await store.setAutostart(value);
-    await Autostart.setEnabled(value);
+    if (Autostart.systemProbe && isDesktop) {
+      final actual = await Autostart.setEnabled(value, headless: startHeadless);
+      autostart = actual;
+      await store.setAutostart(actual);
+    }
     notifyListeners();
   }
 
   Future<void> setStartHeadless(bool value) async {
     startHeadless = value;
     await store.setStartHeadless(value);
+    // 已启用开机自启时同步更新系统启动项参数。
+    if (autostart && Autostart.systemProbe && isDesktop) {
+      await Autostart.setEnabled(true, headless: value);
+    }
     notifyListeners();
   }
 
@@ -220,16 +298,25 @@ class AppController extends ChangeNotifier {
   }
 
   int get onlineCount => sessions.where((s) => s.isOnline).length;
+  bool get anyActive => sessions.any((s) => s.isActive);
   int get activeTunnelCount =>
       sessions.fold(0, (sum, s) => sum + s.activeTunnels);
+  int get totalBytesUpPerSec =>
+      sessions.fold(0, (sum, s) => sum + s.bytesUpPerSec);
+  int get totalBytesDownPerSec =>
+      sessions.fold(0, (sum, s) => sum + s.bytesDownPerSec);
+  int get totalActiveConnections =>
+      sessions.fold(0, (sum, s) => sum + s.activeConnections);
 
   @override
   void dispose() {
     for (final session in sessions) {
       session.removeListener(notifyListeners);
+      session.traffic.removeListener(_onSessionTraffic);
       session.dispose();
     }
     sessions.clear();
+    globalTraffic.dispose();
     super.dispose();
   }
 }

@@ -15,7 +15,7 @@ bool parseHeadlessFlag(List<String> args) =>
 /// * macOS    —— `~/Library/LaunchAgents/*.plist` + `launchctl bootstrap`
 /// * Linux    —— `~/.config/autostart/*.desktop`
 ///
-/// 自启动命令统一带上 `--headless`，实现无界面后台运行。
+/// 当 [headless] 为 true 时自动带上 `--headless`，实现无界面后台运行。
 /// Android 需要在原生层实现前台服务，见 README。
 class Autostart {
   /// 是否允许探测 / 改动系统自启项。
@@ -26,16 +26,16 @@ class Autostart {
   static const String _appName = 'SSH Tunnal';
   static const String _label = 'com.example.ssh_tunnal';
 
-  static String get _home => Platform.environment['HOME'] ??
-      Platform.environment['USERPROFILE'] ??
-      '';
+  static String get _home =>
+      Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
 
   static String get _executable => Platform.resolvedExecutable;
 
   static String get _linuxDesktopPath =>
       '$_home/.config/autostart/ssh-tunnal.desktop';
 
-  static String get _macPlistPath => '$_home/Library/LaunchAgents/$_label.plist';
+  static String get _macPlistPath =>
+      '$_home/Library/LaunchAgents/$_label.plist';
 
   static const String _windowsRunKey =
       r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
@@ -57,12 +57,12 @@ class Autostart {
     }
   }
 
-  static Future<bool> setEnabled(bool value) async {
+  static Future<bool> setEnabled(bool value, {bool headless = true}) async {
     if (!systemProbe || !isDesktop) return false;
     try {
-      if (Platform.isWindows) await _setWindows(value);
-      if (Platform.isMacOS) await _setMac(value);
-      if (Platform.isLinux) await _setLinux(value);
+      if (Platform.isWindows) await _setWindows(value, headless: headless);
+      if (Platform.isMacOS) await _setMac(value, headless: headless);
+      if (Platform.isLinux) await _setLinux(value, headless: headless);
     } catch (_) {
       return false;
     }
@@ -71,8 +71,9 @@ class Autostart {
 
   // -------------------------------------------------------------- Windows
 
-  static Future<void> _setWindows(bool value) async {
+  static Future<void> _setWindows(bool value, {required bool headless}) async {
     if (value) {
+      final cmd = headless ? '"$_executable" --headless' : '"$_executable"';
       await Process.run('reg', [
         'add',
         _windowsRunKey,
@@ -81,7 +82,7 @@ class Autostart {
         '/t',
         'REG_SZ',
         '/d',
-        '"$_executable" --headless',
+        cmd,
         '/f',
       ]);
     } else {
@@ -97,19 +98,21 @@ class Autostart {
 
   // ---------------------------------------------------------------- Linux
 
-  static Future<void> _setLinux(bool value) async {
+  static Future<void> _setLinux(bool value, {required bool headless}) async {
     final file = File(_linuxDesktopPath);
     if (!value) {
       if (file.existsSync()) await file.delete();
       return;
     }
     await file.parent.create(recursive: true);
+    final execLine =
+        headless ? 'Exec="$_executable" --headless' : 'Exec="$_executable"';
     await file.writeAsString(
       '[Desktop Entry]\n'
       'Type=Application\n'
       'Name=$_appName\n'
       'Comment=SSH 自动端口转发\n'
-      'Exec="$_executable" --headless\n'
+      '$execLine\n'
       'Terminal=false\n'
       'X-GNOME-Autostart-enabled=true\n',
     );
@@ -117,7 +120,7 @@ class Autostart {
 
   // ----------------------------------------------------------------- macOS
 
-  static Future<void> _setMac(bool value) async {
+  static Future<void> _setMac(bool value, {required bool headless}) async {
     final file = File(_macPlistPath);
     final uid = Process.runSync('id', ['-u']).stdout.toString().trim();
     if (!value) {
@@ -127,7 +130,12 @@ class Autostart {
       if (file.existsSync()) await file.delete();
       return;
     }
+    if (uid.isNotEmpty && file.existsSync()) {
+      // 更新参数前先卸载旧项，避免 bootstrap 返回已加载错误。
+      await Process.run('launchctl', ['bootout', 'gui/$uid', _macPlistPath]);
+    }
     await file.parent.create(recursive: true);
+    final headlessArg = headless ? '    <string>--headless</string>\n' : '';
     await file.writeAsString(
       '<?xml version="1.0" encoding="UTF-8"?>\n'
       '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -138,7 +146,7 @@ class Autostart {
       '  <key>ProgramArguments</key>\n'
       '  <array>\n'
       '    <string>$_executable</string>\n'
-      '    <string>--headless</string>\n'
+      '$headlessArg'
       '  </array>\n'
       '  <key>RunAtLoad</key><true/>\n'
       '</dict>\n'

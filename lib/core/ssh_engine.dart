@@ -64,6 +64,168 @@ class _TunedSshSocket implements SSHSocket {
   Future<void> flush() => _socket.flush();
 }
 
+/// 引擎日志文件所在路径（各平台标准日志目录）。
+String? resolveEngineLogPath() {
+  final env = Platform.environment;
+  String? dir;
+  if (Platform.isWindows) {
+    final base = env['LOCALAPPDATA'];
+    if (base != null) {
+      dir = '$base${Platform.pathSeparator}ssh_tunnal';
+    }
+  } else if (Platform.isMacOS) {
+    final home = env['HOME'];
+    if (home != null) {
+      dir =
+          '$home${Platform.pathSeparator}Library${Platform.pathSeparator}Logs${Platform.pathSeparator}ssh_tunnal';
+    }
+  } else {
+    final state = env['XDG_STATE_HOME'];
+    final home = env['HOME'];
+    if (state != null) {
+      dir = '$state${Platform.pathSeparator}ssh_tunnal';
+    } else if (home != null) {
+      dir =
+          '$home${Platform.pathSeparator}.local${Platform.pathSeparator}state${Platform.pathSeparator}ssh_tunnal';
+    }
+  }
+  if (dir == null) return null;
+  return '$dir${Platform.pathSeparator}engine.log';
+}
+
+/// 单次连接测试结果（用于在保存配置前验证连通性与认证）。
+class ConnectionTestResult {
+  const ConnectionTestResult({
+    required this.ok,
+    required this.message,
+    this.rttMs,
+    this.hostKeyFingerprint,
+  });
+
+  final bool ok;
+  final String message;
+  final int? rttMs;
+  final String? hostKeyFingerprint;
+}
+
+/// 在后台独立 Isolate 中测试 SSH 连通性与认证，不阻塞 UI。
+Future<ConnectionTestResult> testSshConnection({
+  required String host,
+  required int port,
+  required String username,
+  required AuthMode authMode,
+  required SshSecrets secrets,
+}) async {
+  try {
+    final map = await Isolate.run(() => _runConnectionTest(
+          host: host,
+          port: port,
+          username: username,
+          authMode: authMode.name,
+          password: secrets.password,
+          privateKey: secrets.privateKey,
+          passphrase: secrets.passphrase,
+        ));
+    return ConnectionTestResult(
+      ok: map['ok'] as bool? ?? false,
+      message: map['message'] as String? ?? '测试完成',
+      rttMs: (map['rttMs'] as num?)?.toInt(),
+      hostKeyFingerprint: map['fingerprint'] as String?,
+    );
+  } catch (e) {
+    return ConnectionTestResult(ok: false, message: '测试失败：${_friendly(e)}');
+  }
+}
+
+Future<Map<String, dynamic>> _runConnectionTest({
+  required String host,
+  required int port,
+  required String username,
+  required String authMode,
+  String? password,
+  String? privateKey,
+  String? passphrase,
+}) async {
+  final sw = Stopwatch()..start();
+  SSHClient? client;
+  String? fingerprint;
+  try {
+    final socket = await _connectSshSocket(
+      host,
+      port,
+      timeout: const Duration(seconds: 10),
+    );
+    List<SSHIdentity>? identities;
+    if (authMode == AuthMode.key.name) {
+      if (privateKey == null || privateKey.trim().isEmpty) {
+        await socket.close();
+        return <String, dynamic>{'ok': false, 'message': '请先填写或选择私钥内容'};
+      }
+      identities = SSHKeyPair.fromPem(privateKey, passphrase);
+    } else if (password == null || password.isEmpty) {
+      await socket.close();
+      return <String, dynamic>{'ok': false, 'message': '请先填写密码'};
+    }
+
+    client = SSHClient(
+      socket,
+      username: username,
+      identities: identities,
+      algorithms: _sshAlgorithms,
+      onPasswordRequest:
+          authMode == AuthMode.password.name ? () => password : null,
+      onUserInfoRequest: authMode == AuthMode.password.name
+          ? (request) {
+              if (request.prompts.length == 1) return <String>[password!];
+              return request.prompts.map((p) {
+                final text = p.promptText.toLowerCase();
+                return (text.contains('password') || text.contains('密码'))
+                    ? password!
+                    : '';
+              }).toList();
+            }
+          : null,
+      onVerifyHostKey: (type, fp) {
+        fingerprint = '$type ${utf8.decode(fp)}';
+        return true;
+      },
+      keepAliveInterval: null,
+      handshakeTimeout: const Duration(seconds: 10),
+      authTimeout: const Duration(seconds: 12),
+    );
+
+    await client.authenticated.timeout(const Duration(seconds: 18));
+    sw.stop();
+    final rtt = sw.elapsedMilliseconds;
+    await client.close().timeout(const Duration(seconds: 3)).catchError((_) {});
+    return <String, dynamic>{
+      'ok': true,
+      'message': '连接与认证成功（耗时 ${rtt}ms）',
+      'rttMs': rtt,
+      'fingerprint': fingerprint,
+    };
+  } catch (e) {
+    try {
+      await client
+          ?.close()
+          .timeout(const Duration(seconds: 2))
+          .catchError((_) {});
+    } catch (_) {}
+    final text = e.toString();
+    String msg;
+    if (text.contains('SocketException') || e is TimeoutException) {
+      msg = '无法连接 $host:$port（网络不可达或超时）';
+    } else if (text.contains('auth') || text.contains('Auth')) {
+      msg = '认证失败，请检查用户名与密码/私钥';
+    } else if (text.contains('PEM') || text.contains('key')) {
+      msg = '私钥格式或口令无效：${_friendly(e)}';
+    } else {
+      msg = '连接失败：${_friendly(e)}';
+    }
+    return <String, dynamic>{'ok': false, 'message': msg};
+  }
+}
+
 /// 后台 SSH 引擎 isolate 的入口。
 ///
 /// 参数：[SendPort, ...]：第一个参数是主 isolate 的回传端口。
@@ -104,13 +266,25 @@ void sshEngineMain(List<dynamic> args) {
 }
 
 class _Rule {
-  _Rule(this.port, {this.enabled = true, this.localPort});
+  _Rule(
+    this.port, {
+    this.enabled = true,
+    this.localPort,
+    this.remoteHost = '127.0.0.1',
+    this.process,
+    this.alias,
+    this.pinned = false,
+    this.manual = false,
+  });
 
   final int port;
   bool enabled;
   int? localPort;
-  String remoteHost = '127.0.0.1';
+  String remoteHost;
   String? process;
+  String? alias;
+  bool pinned;
+  bool manual;
 }
 
 class _Tunnel {
@@ -118,26 +292,43 @@ class _Tunnel {
     required this.remotePort,
     required this.remoteHost,
     this.process,
+    this.alias,
+    this.pinned = false,
+    this.manual = false,
     this.enabled = true,
     int? localPort,
     this.onStructural,
     this.onForwardFailure,
-  }) : _localPort = localPort;
+  }) : _preferredLocalPort = localPort;
 
   final int remotePort;
   String? process;
+  String? alias;
+  bool pinned;
+  bool manual;
   String remoteHost;
   bool enabled;
-  int? _localPort;
+
+  /// 用户期望的本地端口（null 表示与 remotePort 一致）。
+  int? _preferredLocalPort;
+
+  /// 实际 OS 绑定的本地端口（可能因端口冲突回退到系统分配的空闲端口）。
+  int? _boundPort;
 
   String? error;
   int connections = 0;
   int bytesUp = 0;
   int bytesDown = 0;
 
+  // 用于计算每秒速率的快照值。
+  int lastSampleUp = 0;
+  int lastSampleDown = 0;
+  int bytesUpPerSec = 0;
+  int bytesDownPerSec = 0;
+
   ServerSocket? _server;
-  final List<Socket> _sockets = <Socket>[];
-  final List<SSHForwardChannel> _channels = <SSHForwardChannel>[];
+  final Set<Socket> _sockets = <Socket>{};
+  final Set<SSHForwardChannel> _channels = <SSHForwardChannel>{};
 
   /// 结构变化（连接数、错误、启停）回调，用于让引擎推送 tunnels 事件。
   final void Function()? onStructural;
@@ -146,19 +337,23 @@ class _Tunnel {
   /// 但对端不再回应），让引擎主动做一次存活探测。
   final void Function()? onForwardFailure;
 
-  int get localPort => _localPort ?? remotePort;
-  int? get localPortOverride => _localPort;
+  int get desiredLocalPort => _preferredLocalPort ?? remotePort;
+  int get effectiveLocalPort => _boundPort ?? desiredLocalPort;
+  int? get localPortOverride => _preferredLocalPort;
+  int? get boundPort => _boundPort;
+  bool get portFallback => _boundPort != null && _boundPort != desiredLocalPort;
   bool get active => _server != null;
+  int get activeConnections => _sockets.length;
 
-  void setLocalPortValue(int? value) => _localPort = value;
+  void setPreferredLocalPort(int? value) => _preferredLocalPort = value;
 
   Future<void> start(SSHClient client, String bindAddress) async {
     await stop();
     error = null;
     try {
-      _server = await ServerSocket.bind(bindAddress, localPort);
+      _server = await ServerSocket.bind(bindAddress, desiredLocalPort);
     } on SocketException {
-      // 本地端口被占用时自动改用空闲端口。
+      // 本地端口被占用时自动改用空闲端口，同时保留用户期望端口以便识别回退。
       try {
         _server = await ServerSocket.bind(bindAddress, 0);
       } catch (e) {
@@ -167,7 +362,7 @@ class _Tunnel {
         return;
       }
     }
-    _localPort = _server!.port;
+    _boundPort = _server!.port;
     _server!.listen(
       (socket) => _handle(client, socket),
       onError: (Object e) {
@@ -181,6 +376,9 @@ class _Tunnel {
   Future<void> stop() async {
     final server = _server;
     _server = null;
+    _boundPort = null;
+    bytesUpPerSec = 0;
+    bytesDownPerSec = 0;
     if (server != null) {
       try {
         // close 本身也可能因为底层 socket 异常而迟迟不返回，这里的超时是
@@ -188,11 +386,11 @@ class _Tunnel {
         await server.close().timeout(const Duration(seconds: 3));
       } catch (_) {}
     }
-    for (final socket in _sockets) {
+    for (final socket in _sockets.toList()) {
       socket.destroy();
     }
     _sockets.clear();
-    for (final channel in _channels) {
+    for (final channel in _channels.toList()) {
       channel.destroy();
     }
     _channels.clear();
@@ -323,13 +521,21 @@ class _Tunnel {
         'remotePort': remotePort,
         'remoteHost': remoteHost,
         'process': process,
+        'alias': alias,
+        'pinned': pinned,
+        'manual': manual,
         'enabled': enabled,
-        'localPort': _localPort,
+        'localPort': _preferredLocalPort,
+        'boundPort': _boundPort,
+        'portFallback': portFallback,
         'active': active,
         'error': error,
         'connections': connections,
+        'activeConnections': activeConnections,
         'bytesUp': bytesUp,
         'bytesDown': bytesDown,
+        'bytesUpPerSec': bytesUpPerSec,
+        'bytesDownPerSec': bytesDownPerSec,
       };
 }
 
@@ -354,64 +560,53 @@ class _Engine {
   final SendPort _toMain;
   Timer? _beat;
 
-  // 轻量诊断日志：只记录连接生命周期和健康检查结果，不记录密码/密钥。
-  // 长时间才复现的问题没有日志很难定位，文件超过 2MB 会截半。
+  // 轻量诊断日志：记录连接生命周期和健康检查结果（不含密码/密钥），
+  // 同时实时推送给主 isolate 供内置日志面板展示，并异步落盘。
   File? _logFile;
   bool _logUnavailable = false;
   int _logWrites = 0;
+  Future<void> _logQueue = Future<void>.value();
   final String _logTag =
       DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 
-  void _log(String message) {
+  void _log(String message, {String level = 'info'}) {
+    final now = DateTime.now();
+    _send(<String, dynamic>{
+      'evt': 'log',
+      'ts': now.millisecondsSinceEpoch,
+      'level': level,
+      'msg': message,
+    });
+    if (_logUnavailable) return;
+    final line = '${now.toIso8601String()} [$_logTag] [$level] $message\n';
+    _logQueue = _logQueue.then((_) => _writeLogLine(line)).catchError((_) {});
+  }
+
+  Future<void> _writeLogLine(String line) async {
     if (_logUnavailable) return;
     try {
       var file = _logFile;
       if (file == null) {
-        String? dir;
-        final env = Platform.environment;
-        if (Platform.isWindows) {
-          final base = env['LOCALAPPDATA'];
-          if (base != null) {
-            dir = '$base${Platform.pathSeparator}ssh_tunnal';
-          }
-        } else if (Platform.isMacOS) {
-          final home = env['HOME'];
-          if (home != null) {
-            dir = '$home${Platform.pathSeparator}Library${Platform.pathSeparator}Logs${Platform.pathSeparator}ssh_tunnal';
-          }
-        } else {
-          final state = env['XDG_STATE_HOME'];
-          final home = env['HOME'];
-          if (state != null) {
-            dir = '$state${Platform.pathSeparator}ssh_tunnal';
-          } else if (home != null) {
-            dir =
-                '$home${Platform.pathSeparator}.local${Platform.pathSeparator}state${Platform.pathSeparator}ssh_tunnal';
-          }
-        }
-        if (dir == null) {
+        final path = resolveEngineLogPath();
+        if (path == null) {
           _logUnavailable = true;
           return;
         }
-        final directory = Directory(dir);
-        if (!directory.existsSync()) directory.createSync(recursive: true);
-        file = File('$dir${Platform.pathSeparator}engine.log');
+        file = File(path);
+        if (!await file.parent.exists()) {
+          await file.parent.create(recursive: true);
+        }
         _logFile = file;
       }
       _logWrites++;
       if (_logWrites % 50 == 0 &&
-          file.existsSync() &&
-          file.lengthSync() > 2 * 1024 * 1024) {
-        // 只保留后半段，避免日志无限增长。
-        final text = file.readAsStringSync();
-        file.writeAsStringSync(text.substring(text.length ~/ 2));
+          await file.exists() &&
+          await file.length() > 2 * 1024 * 1024) {
+        final text = await file.readAsString();
+        await file.writeAsString(text.substring(text.length ~/ 2));
         _logWrites = 1;
       }
-      file.writeAsStringSync(
-        '${DateTime.now().toIso8601String()} [$_logTag] $message\n',
-        mode: FileMode.append,
-        flush: false,
-      );
+      await file.writeAsString(line, mode: FileMode.append, flush: false);
     } catch (_) {
       _logUnavailable = true;
     }
@@ -428,6 +623,8 @@ class _Engine {
   String _state = 'idle';
   String? _message;
   DateTime? _lastScanAt;
+  DateTime? _connectedAt;
+  int? _rttMs;
 
   SSHClient? _client;
   bool _connected = false;
@@ -440,6 +637,7 @@ class _Engine {
 
   DateTime? _lastActivityAt;
   DateTime? _lastPingAt;
+  DateTime? _lastAutoScanAt;
 
   /// 上一次健康计时器触发的墙钟时间。两次触发间隔异常大说明系统刚从睡眠 /
   /// 休眠唤醒，此时旧 TCP 连接大概率已经半死，需要立刻探测。
@@ -469,30 +667,21 @@ class _Engine {
   int _lastUp = 0;
   int _lastDown = 0;
   int _lastConns = 0;
+  int _lastActiveConns = 0;
+  int _lastUpRate = 0;
+  int _lastDownRate = 0;
+  int? _lastSentRtt;
 
   int _hostkeySeq = 0;
   final Map<int, Completer<bool>> _pendingHostKey = <int, Completer<bool>>{};
 
   /// 命令代次：每次连接、断开、超时重置都会 +1。
-  ///
-  /// 被放弃的旧命令（超时、或被新的连接/断开打断）在 await 返回后可能继续
-  /// 往下跑，它们必须不能再改新连接的状态，否则会出现「显示已连接但实际
-  /// 不可用」，或者界面永远停在「连接中」。
   int _epoch = 0;
 
   // ------------------------------------------------------------------ 消息
 
-  /// 命令串行队列：connect / disconnect 等会改连接状态的操作必须一个执行
-  /// 完再执行下一个，否则快速「断开→重连」时，旧的 teardown 可能在新连接
-  /// 建立后才跑完，把新连接一并拆掉（表现为显示已连接但实际不可用）。
   Future<void> _queue = Future<void>.value();
-
-  /// 正在执行的命令的「中止开关」。新的 connect / disconnect 到来时立即
-  /// 完成它，让队列不用傻等一个卡住的 SSH 操作自然结束。
   Completer<void>? _abort;
-
-  /// 当前命令的硬超时计时器。被 preempt 时取消，避免旧命令的超时逻辑
-  /// 在新连接建立后才触发、把新连接拆掉。
   Timer? _guardTimer;
 
   void handle(Map<String, dynamic> msg) {
@@ -504,31 +693,20 @@ class _Engine {
       return;
     }
     if (cmd == 'disconnect' || cmd == 'dispose') {
-      // 断开请求先置 _stopped，并立刻打断在途命令，让正在进行的
-      // connect/scan 在下一个 await 处尽快返回，而不是傻等它跑完再处理断开。
       _stopped = true;
       _retry?.cancel();
       _preempt();
     } else if (cmd == 'connect') {
-      // 新的一次连接请求：先打断可能卡住的旧命令，否则它会一直占着队列，
-      // 这次连接命令根本轮不到执行。
       _retry?.cancel();
       _preempt();
     }
     _queue = _queue.then((_) => _runCommand(msg)).catchError((Object _) {});
   }
 
-  /// 执行一条命令，并给它加硬超时。
   Future<void> _runCommand(Map<String, dynamic> msg) async {
     await _guard(_handleCommand(msg), msg['cmd'] as String? ?? '');
   }
 
-  /// 带硬超时地执行一个动作，且可以被新命令立即打断。
-  ///
-  /// 卡住的 SSH 操作（认证、打开通道、扫描）会让整条命令队列停摆，之后的
-  /// disconnect / connect 都执行不到，界面就会永远停在「连接中」。
-  /// - 超时：拆掉连接并给出可重试的状态；
-  /// - 被 [_preempt] 打断：立刻放行队列，旧动作由 [_epoch] 作废。
   Future<void> _guard(Future<void> action, String cmd) async {
     final abort = Completer<void>();
     final timeout = Completer<void>();
@@ -540,8 +718,6 @@ class _Engine {
     _abort = abort;
     _guardTimer = timer;
     try {
-      // action 自身的错误由各命令内部处理；这里统一吞掉，避免未捕获错误
-      // 让整个引擎 isolate 退出。
       final tracked = action.then<void>((_) {}, onError: (Object _) {});
       await Future.any<void>([tracked, abort.future, timeout.future]);
     } finally {
@@ -549,7 +725,6 @@ class _Engine {
       if (identical(_abort, abort)) _abort = null;
       if (identical(_guardTimer, timer)) _guardTimer = null;
     }
-    // 被新的 connect / disconnect 打断：旧动作已经作废，交给 epoch 检查。
     if (abort.isCompleted || !timedOut) return;
     _epoch++;
     await _teardown()
@@ -567,7 +742,6 @@ class _Engine {
     }
   }
 
-  /// 自动重连也要走同一个超时保护，否则一次卡住的重连同样会堵死队列。
   void _enqueueConnect() {
     _queue = _queue
         .then((_) => _guard(connect(), 'connect'))
@@ -577,7 +751,7 @@ class _Engine {
   Duration _commandTimeout(String cmd) {
     switch (cmd) {
       case 'connect':
-        return const Duration(seconds: 60);
+        return const Duration(seconds: 75);
       case 'rescan':
         return const Duration(seconds: 60);
       case 'disconnect':
@@ -601,20 +775,23 @@ class _Engine {
     }
   }
 
-  /// 立即打断正在执行的命令，不等它自然结束。
-  ///
-  /// 关闭 client 会让卡在认证 / 打开通道上的 await 马上抛错返回；完成
-  /// [_abort] 让命令队列立刻放行；同时递增 [_epoch]，让旧命令的后续代码
-  /// 失去改动状态的资格。
   void _preempt() {
     _epoch++;
     _abort?.complete();
     _abort = null;
     _guardTimer?.cancel();
     _guardTimer = null;
+    // 清理挂起的主机指纹确认，避免旧 connect 滞留等待。
+    for (final completer in _pendingHostKey.values) {
+      if (!completer.isCompleted) completer.complete(false);
+    }
+    _pendingHostKey.clear();
+
     final client = _client;
     _client = null;
     _connected = false;
+    _connectedAt = null;
+    _rttMs = null;
     _pingInFlight = false;
     _probeInFlight = false;
     _probeFailures = 0;
@@ -637,7 +814,6 @@ class _Engine {
 
   bool _isStale(int epoch) => _disposed || epoch != _epoch;
 
-  /// 只有命令仍然有效时才更新状态，避免旧命令把新连接的状态改坏。
   void _setStateFor(int epoch, String value, [String? msg]) {
     if (_isStale(epoch)) return;
     _setState(value, msg);
@@ -648,6 +824,7 @@ class _Engine {
       case 'init':
         _applyProfile((msg['profile'] as Map).cast<String, dynamic>());
         _applyConfig(msg);
+        _seedTunnelsFromRules();
         _log(
           'init profile=${_profile?.name} ${_profile?.host}:${_profile?.port}',
         );
@@ -672,6 +849,12 @@ class _Engine {
           (msg['port'] as num).toInt(),
           (msg['localPort'] as num?)?.toInt(),
         );
+      case 'updateRule':
+        await updateRule(msg);
+      case 'addManualRule':
+        await addManualRule(msg);
+      case 'removeRule':
+        await removeRule((msg['port'] as num).toInt());
       case 'setAll':
         await setAll(msg['enabled'] as bool? ?? false);
       case 'refresh':
@@ -681,7 +864,6 @@ class _Engine {
       case 'probe':
         final client = _client;
         if (client != null) {
-          // 系统唤醒后由主 isolate 触发一次自检：通道能建起来就说明连接还活着。
           _enqueue(() => _onProbeRequest(client));
         }
       case 'dispose':
@@ -698,8 +880,46 @@ class _Engine {
         rule.remotePort,
         enabled: rule.enabled,
         localPort: rule.localPort,
+        remoteHost: rule.remoteHost,
+        process: rule.process,
+        alias: rule.alias,
+        pinned: rule.pinned,
+        manual: rule.manual,
       );
     }
+  }
+
+  /// 用已保存的规则预填充隧道视图，连接建立后可立即恢复上次端口与静态规则。
+  void _seedTunnelsFromRules() {
+    for (final rule in _rules.values) {
+      final existing = _tunnelFor(rule.port);
+      if (existing == null) {
+        _tunnels.add(
+          _Tunnel(
+            remotePort: rule.port,
+            remoteHost: rule.remoteHost,
+            process: rule.process,
+            alias: rule.alias,
+            pinned: rule.pinned,
+            manual: rule.manual,
+            enabled: rule.enabled,
+            localPort: rule.localPort,
+            onStructural: _sendTunnels,
+            onForwardFailure: _onForwardFailure,
+          ),
+        );
+      } else {
+        existing
+          ..remoteHost = rule.remoteHost
+          ..process = rule.process ?? existing.process
+          ..alias = rule.alias
+          ..pinned = rule.pinned
+          ..manual = rule.manual
+          ..enabled = rule.enabled
+          ..setPreferredLocalPort(rule.localPort);
+      }
+    }
+    _tunnels.sort((a, b) => a.remotePort.compareTo(b.remotePort));
   }
 
   void _applyConfig(Map<String, dynamic> msg) {
@@ -718,6 +938,7 @@ class _Engine {
       'evt': 'state',
       'state': _state,
       'message': _message,
+      'connectedAt': _connectedAt?.millisecondsSinceEpoch,
     });
   }
 
@@ -733,24 +954,33 @@ class _Engine {
             'localPort': r.localPort,
             'remoteHost': r.remoteHost,
             'process': r.process,
+            'alias': r.alias,
+            'pinned': r.pinned,
+            'manual': r.manual,
           }
       ],
       'lastScanAt': _lastScanAt?.millisecondsSinceEpoch,
     });
   }
 
-  void _sendTraffic() {
+  void _sendTraffic(int upRate, int downRate) {
     _send(<String, dynamic>{
       'evt': 'traffic',
       'up': _bytesUp,
       'down': _bytesDown,
+      'upPerSec': upRate,
+      'downPerSec': downRate,
+      'rttMs': _rttMs,
       'tunnels': [
         for (final t in _tunnels)
           <String, dynamic>{
             'port': t.remotePort,
             'connections': t.connections,
+            'activeConnections': t.activeConnections,
             'up': t.bytesUp,
             'down': t.bytesDown,
+            'upPerSec': t.bytesUpPerSec,
+            'downPerSec': t.bytesDownPerSec,
           }
       ],
     });
@@ -758,7 +988,13 @@ class _Engine {
 
   void _setState(String value, [String? msg]) {
     if (_state != value) {
-      _log('state: $_state -> $value${msg == null ? '' : ' ($msg)'}');
+      final level = value == 'error'
+          ? 'error'
+          : (value == 'retrying' ? 'warn' : 'info');
+      _log(
+        'state: $_state -> $value${msg == null ? '' : ' ($msg)'}',
+        level: level,
+      );
     }
     _state = value;
     _message = msg;
@@ -769,18 +1005,17 @@ class _Engine {
   int get _bytesDown => _tunnels.fold(0, (sum, t) => sum + t.bytesDown);
   int get _totalConnections =>
       _tunnels.fold(0, (sum, t) => sum + t.connections);
+  int get _totalActiveConnections =>
+      _tunnels.fold(0, (sum, t) => sum + t.activeConnections);
 
   // --------------------------------------------------------------- lifecycle
 
   Future<void> connect() async {
     final profile = _profile;
     if (profile == null) return;
-    // 每次连接都换一代：上一次（可能卡住的）连接即便稍后返回，也不能再把
-    // 状态改回 online，或者拆掉这一次建立的连接。
     final epoch = ++_epoch;
     _stopped = false;
     _retry?.cancel();
-    // 上一次连接可能被判定为「服务端不支持 keepalive」，新连接重新评估。
     _keepAliveUnsupported = false;
     _probeFailures = 0;
     _forwardFailures = 0;
@@ -800,12 +1035,12 @@ class _Engine {
 
     SSHClient? client;
     try {
+      final connectSw = Stopwatch()..start();
       final socket = await _connectSshSocket(
         profile.host,
         profile.port,
         timeout: const Duration(seconds: 15),
       );
-      // 期间用户点了断开：不要再继续建连。
       if (_stopped || _isStale(epoch)) {
         try {
           await socket.close();
@@ -833,24 +1068,28 @@ class _Engine {
             ? (request) => _userInfo(request, secrets)
             : null,
         onVerifyHostKey: _verifyHostKey,
-        // 由本引擎的空闲健康检查统一处理保活与超时检测。
         keepAliveInterval: null,
         handshakeTimeout: const Duration(seconds: 15),
         authTimeout: const Duration(seconds: 20),
       );
 
       _client = client;
-      // 库自身的超时计时器未必覆盖所有半开场景，这里再兜一层硬超时。
       await client.authenticated.timeout(const Duration(seconds: 45));
       if (_stopped || _isStale(epoch)) {
         await _recycle(client);
         return;
       }
+      connectSw.stop();
       _connected = true;
+      _connectedAt = DateTime.now();
       _attempt = 0;
-      _log('authenticated ${profile.host}:${profile.port}');
+      _rttMs = connectSw.elapsedMilliseconds;
+      _log(
+        'authenticated ${profile.host}:${profile.port} (${connectSw.elapsedMilliseconds}ms)',
+      );
 
-      // 先用上次已知端口恢复隧道，再扫描刷新。
+      // 先用已知规则（含手动静态规则）恢复隧道，再扫描刷新。
+      _seedTunnelsFromRules();
       _setStateFor(epoch, 'online');
       await _syncTunnels();
       if (_stopped || _isStale(epoch)) return;
@@ -865,21 +1104,17 @@ class _Engine {
         await _syncTunnels();
       } catch (e) {
         if (_isStale(epoch)) return;
+        _log('port scan failed: ${_describe(e)}', level: 'warn');
         _setStateFor(epoch, 'online', '端口扫描失败：${_describe(e)}');
       }
       _sendTunnels();
     } catch (e) {
-      // 已经被新的 connect / disconnect 取代：绝不能碰新连接。
       if (_isStale(epoch)) return;
       await _teardown(epoch: epoch);
       _fail(e);
     }
   }
 
-  /// 仅当 [client] 仍是当前连接时才拆掉它。
-  ///
-  /// 旧命令返回时当前连接可能已经换成新的，直接 teardown 会把新连接一起
-  /// 拆掉（表现为刚连上就被断开）。
   Future<void> _recycle(SSHClient client) async {
     if (!identical(_client, client)) return;
     await _teardown();
@@ -893,46 +1128,61 @@ class _Engine {
     _ticker?.cancel();
     _ticker = null;
     await _teardown(epoch: epoch);
-    // 收尾期间用户可能已经发起了新的连接；不能再把新连接的状态改成 idle。
     if (_isStale(epoch)) return;
     _attempt = 0;
     _setState('idle');
   }
 
-  Future<void> rescan() async {
+  Future<void> rescan({bool silent = false}) async {
     if (!_connected) return;
     final epoch = _epoch;
     _lastActivityAt = DateTime.now();
-    _setState('scanning');
+    _lastAutoScanAt = DateTime.now();
+    if (!silent) _setState('scanning');
     try {
       await _scan();
       if (_isStale(epoch)) return;
-      _setState('online');
+      if (!silent) _setState('online');
       await _syncTunnels();
     } catch (e) {
       if (_isStale(epoch)) return;
-      _setState('online', _describe(e));
+      _log('rescan failed: ${_describe(e)}', level: 'warn');
+      if (!silent) _setState('online', _describe(e));
     }
   }
 
   Future<void> refresh(Map<String, dynamic> profileJson) async {
     final previousBind = _profile?.localBindAddress;
     _applyProfile(profileJson);
-    for (final tunnel in _tunnels) {
+    final bindChanged = previousBind != _profile?.localBindAddress;
+
+    // 同步规则变化到隧道；本地监听地址/期望本地端口/远端目标变化时重启该隧道。
+    for (final tunnel in _tunnels.toList()) {
       final rule = _rules[tunnel.remotePort];
-      if (rule == null) continue;
-      tunnel
-        ..enabled = rule.enabled
-        ..setLocalPortValue(rule.localPort);
-    }
-    if (_connected) {
-      // 监听地址变了（例如刚打开「允许局域网访问」），必须重新绑定，
-      // 否则已在监听的 socket 仍然只绑定在旧地址上。
-      if (previousBind != _profile?.localBindAddress) {
-        for (final tunnel in _tunnels) {
+      if (rule == null) {
+        if (tunnel.manual) {
+          _tunnels.remove(tunnel);
           await tunnel.stop();
         }
+        continue;
       }
+      final portChanged = tunnel.localPortOverride != rule.localPort;
+      final hostChanged = tunnel.remoteHost != rule.remoteHost;
+      tunnel
+        ..enabled = rule.enabled
+        ..remoteHost = rule.remoteHost
+        ..alias = rule.alias
+        ..pinned = rule.pinned
+        ..manual = rule.manual
+        ..setPreferredLocalPort(rule.localPort);
+      if (_connected &&
+          tunnel.active &&
+          (bindChanged || portChanged || hostChanged)) {
+        await tunnel.stop();
+      }
+    }
+    _seedTunnelsFromRules();
+    if (_connected) {
       await _syncTunnels();
     }
     _sendTunnels();
@@ -951,7 +1201,7 @@ class _Engine {
     final tunnel = _tunnelFor(port);
     if (tunnel != null) {
       final wasActive = tunnel.active;
-      tunnel.setLocalPortValue(localPort);
+      tunnel.setPreferredLocalPort(localPort);
       final client = _client;
       final profile = _profile;
       if (wasActive && _connected && client != null && profile != null) {
@@ -959,6 +1209,116 @@ class _Engine {
         await tunnel.start(client, profile.localBindAddress);
       }
     }
+    _sendTunnels();
+  }
+
+  Future<void> updateRule(Map<String, dynamic> msg) async {
+    final port = (msg['port'] as num).toInt();
+    final rule = _ensureRule(port);
+    var needRebind = false;
+
+    if (msg['updateLocalPort'] == true) {
+      final nextLocal = (msg['localPort'] as num?)?.toInt();
+      if (rule.localPort != nextLocal) {
+        rule.localPort = nextLocal;
+        needRebind = true;
+      }
+    }
+    if (msg.containsKey('remoteHost')) {
+      final host = (msg['remoteHost'] as String?)?.trim();
+      if (host != null && host.isNotEmpty && rule.remoteHost != host) {
+        rule.remoteHost = host;
+        needRebind = true;
+      }
+    }
+    if (msg.containsKey('alias')) {
+      final alias = (msg['alias'] as String?)?.trim();
+      rule.alias = (alias == null || alias.isEmpty) ? null : alias;
+    }
+    if (msg.containsKey('pinned')) {
+      rule.pinned = msg['pinned'] as bool? ?? false;
+    }
+
+    final tunnel = _tunnelFor(port);
+    if (tunnel != null) {
+      tunnel
+        ..setPreferredLocalPort(rule.localPort)
+        ..remoteHost = rule.remoteHost
+        ..alias = rule.alias
+        ..pinned = rule.pinned;
+      final client = _client;
+      final profile = _profile;
+      if (needRebind &&
+          tunnel.active &&
+          _connected &&
+          client != null &&
+          profile != null) {
+        await tunnel.stop();
+        await tunnel.start(client, profile.localBindAddress);
+      }
+    }
+    _sendTunnels();
+  }
+
+  Future<void> addManualRule(Map<String, dynamic> msg) async {
+    final port = (msg['port'] as num).toInt();
+    final hostRaw = (msg['remoteHost'] as String?)?.trim();
+    final remoteHost =
+        (hostRaw == null || hostRaw.isEmpty) ? '127.0.0.1' : hostRaw;
+    final localPort = (msg['localPort'] as num?)?.toInt();
+    final aliasRaw = (msg['alias'] as String?)?.trim();
+    final alias = (aliasRaw == null || aliasRaw.isEmpty) ? null : aliasRaw;
+
+    final rule = _ensureRule(port, defaultEnabled: true)
+      ..enabled = true
+      ..remoteHost = remoteHost
+      ..localPort = localPort
+      ..alias = alias
+      ..manual = true;
+
+    var tunnel = _tunnelFor(port);
+    if (tunnel == null) {
+      tunnel = _Tunnel(
+        remotePort: port,
+        remoteHost: remoteHost,
+        alias: alias,
+        manual: true,
+        enabled: true,
+        localPort: localPort,
+        onStructural: _sendTunnels,
+        onForwardFailure: _onForwardFailure,
+      );
+      _tunnels.add(tunnel);
+      _tunnels.sort((a, b) => a.remotePort.compareTo(b.remotePort));
+    } else {
+      final changed = tunnel.localPortOverride != localPort ||
+          tunnel.remoteHost != remoteHost;
+      tunnel
+        ..remoteHost = remoteHost
+        ..alias = alias ?? tunnel.alias
+        ..manual = true
+        ..enabled = rule.enabled
+        ..setPreferredLocalPort(localPort);
+      if (changed && tunnel.active) {
+        await tunnel.stop();
+      }
+    }
+    _log('added manual rule $remoteHost:$port -> :${localPort ?? port}');
+    if (_connected) {
+      await _syncTunnels();
+    } else {
+      _sendTunnels();
+    }
+  }
+
+  Future<void> removeRule(int port) async {
+    _rules.remove(port);
+    final tunnel = _tunnelFor(port);
+    if (tunnel != null) {
+      _tunnels.remove(tunnel);
+      await tunnel.stop();
+    }
+    _log('removed rule :$port');
     _sendTunnels();
   }
 
@@ -1008,11 +1368,9 @@ class _Engine {
       'fingerprint': utf8.decode(fingerprint),
     });
     final ok = await completer.future.timeout(
-      const Duration(seconds: 60),
+      const Duration(seconds: 55),
       onTimeout: () => false,
     );
-    // 无论结果如何都清掉等待项；onTimeout 返回的是 false 而不是完成
-    // completer，这样迟到的 hostkeyResult 不会重复 complete。
     _pendingHostKey.remove(id);
     if (!ok) _hostKeyRejected = true;
     return ok;
@@ -1036,7 +1394,6 @@ class _Engine {
       await client.done;
     } catch (_) {}
     if (_stopped || _disposed || !identical(_client, client)) return;
-    // 串行化：避免与并发的 connect/disconnect 互相拆台。
     _enqueue(() async {
       if (_stopped || _disposed || !identical(_client, client)) return;
       final epoch = ++_epoch;
@@ -1046,18 +1403,17 @@ class _Engine {
     });
   }
 
-  /// 把异步恢复动作追加到命令队列末尾。
   void _enqueue(Future<void> Function() action) {
     _queue = _queue.then((_) => action()).catchError((Object _) {});
   }
 
   Future<void> _teardown({int? epoch}) async {
-    // 先同步摘掉 client，再慢慢关：这样即便接下来有一个新的 connect 立刻
-    // 建立连接，也不会被这里的收尾逻辑误关掉。
     _log('teardown');
     final client = _client;
     _client = null;
     _connected = false;
+    _connectedAt = null;
+    _rttMs = null;
     _pingInFlight = false;
     _probeInFlight = false;
     _probeFailures = 0;
@@ -1068,7 +1424,6 @@ class _Engine {
     _ticker?.cancel();
     _ticker = null;
     for (final tunnel in _tunnels) {
-      // 收尾过程中如果已经换成了新的连接，绝不能再停新连接的隧道。
       if (epoch != null && _isStale(epoch)) break;
       await tunnel.stop();
     }
@@ -1088,9 +1443,6 @@ class _Engine {
     final command =
         (custom != null && custom.isNotEmpty) ? custom : kDefaultScanCommand;
 
-    // 扫描必须是「要么完整、要么抛错」。拿到半截结果就去合并，会把没出现
-    // 在半截结果里的隧道全部拆掉——也就是刚连上还好用、几十秒后突然访问
-    // 不了。所有超时路径都抛异常，调用方据此跳过合并。
     final output = await _capture(
       client,
       command,
@@ -1099,7 +1451,6 @@ class _Engine {
       maxRead: const Duration(seconds: 20),
     );
 
-    // 扫描期间连接可能已经被新的 connect / disconnect 替换。
     if (!identical(_client, client)) throw StateError('连接已切换');
     _lastActivityAt = DateTime.now();
     final found = await _detectPorts(client, output);
@@ -1121,7 +1472,6 @@ class _Engine {
     final session = await exec.timeout(
       execTimeout,
       onTimeout: () {
-        // 通道要是迟到建好了，立刻关掉，避免泄漏。
         unawaited(
           exec.then(
             (lateSession) {
@@ -1139,11 +1489,8 @@ class _Engine {
     final buffer = StringBuffer();
     final deadline = DateTime.now().add(maxRead);
     try {
-      // 没有 onTimeout：静默超时会往流里塞一个 TimeoutException，
-      // 让下面的 await for 抛错，而不是悄悄正常结束。
       await for (final data in session.stdout.timeout(readTimeout)) {
         buffer.write(utf8.decode(data, allowMalformed: true));
-        // 扫描期间有数据说明连接是活的，别让空闲健康检查误判为断线。
         _lastActivityAt = DateTime.now();
         if (DateTime.now().isAfter(deadline)) {
           throw TimeoutException('扫描输出过长');
@@ -1184,17 +1531,22 @@ class _Engine {
         defaultEnabled:
             profile.autoForward && !_defaultOffPorts.contains(remote.port),
       );
-      rule
-        ..remoteHost = remote.connectHost
-        ..process = remote.process;
+      // 手动规则的自定义 remoteHost 不被扫描结果覆盖。
+      if (!rule.manual) {
+        rule.remoteHost = remote.connectHost;
+      }
+      rule.process = remote.process ?? rule.process;
 
       final tunnel = _tunnelFor(remote.port);
       if (tunnel == null) {
         _tunnels.add(
           _Tunnel(
             remotePort: remote.port,
-            remoteHost: remote.connectHost,
-            process: remote.process,
+            remoteHost: rule.remoteHost,
+            process: rule.process,
+            alias: rule.alias,
+            pinned: rule.pinned,
+            manual: rule.manual,
             enabled: rule.enabled,
             localPort: rule.localPort,
             onStructural: _sendTunnels,
@@ -1203,18 +1555,22 @@ class _Engine {
         );
       } else {
         tunnel
-          ..remoteHost = remote.connectHost
-          ..process = remote.process
+          ..remoteHost = rule.remoteHost
+          ..process = rule.process
+          ..alias = rule.alias
+          ..pinned = rule.pinned
+          ..manual = rule.manual
           ..enabled = rule.enabled
-          ..setLocalPortValue(rule.localPort);
+          ..setPreferredLocalPort(rule.localPort);
       }
     }
     _tunnels.sort((a, b) => a.remotePort.compareTo(b.remotePort));
 
-    // 扫描结果为空时不做下线，避免一次异常扫描把正在转发的端口全拆掉。
+    // 扫描结果为空时不做下线；手动静态规则永不因扫描下线。
     if (found.isNotEmpty) {
-      final vanished =
-          _tunnels.where((t) => !seen.contains(t.remotePort)).toList();
+      final vanished = _tunnels
+          .where((t) => !t.manual && !seen.contains(t.remotePort))
+          .toList();
       for (final tunnel in vanished) {
         _tunnels.remove(tunnel);
         unawaited(tunnel.stop());
@@ -1227,21 +1583,24 @@ class _Engine {
     final client = _client;
     final profile = _profile;
     for (final tunnel in _tunnels) {
-      // 旧连接的命令可能在 preempt 之后才恢复执行，不能再对新连接的隧道
-      // 做启停操作（否则会把刚恢复的转发又拆掉）。
       if (!identical(client, _client)) return;
       final rule = _rules[tunnel.remotePort];
       if (rule != null) {
         tunnel
           ..enabled = rule.enabled
-          ..setLocalPortValue(rule.localPort);
+          ..alias = rule.alias
+          ..pinned = rule.pinned
+          ..manual = rule.manual
+          ..setPreferredLocalPort(rule.localPort);
       }
       if (client == null || !_connected || profile == null) {
         if (tunnel.active) await tunnel.stop();
         continue;
       }
       if (tunnel.enabled) {
-        if (!tunnel.active) await tunnel.start(client, profile.localBindAddress);
+        if (!tunnel.active) {
+          await tunnel.start(client, profile.localBindAddress);
+        }
       } else if (tunnel.active) {
         await tunnel.stop();
       }
@@ -1268,15 +1627,27 @@ class _Engine {
     _lastUp = _bytesUp;
     _lastDown = _bytesDown;
     _lastConns = _totalConnections;
-    _lastActivityAt = DateTime.now();
-    _lastPingAt = DateTime.now();
-    _lastTickAt = DateTime.now();
+    _lastActiveConns = _totalActiveConnections;
+    _lastUpRate = 0;
+    _lastDownRate = 0;
+    _lastSentRtt = null;
+    for (final t in _tunnels) {
+      t.lastSampleUp = t.bytesUp;
+      t.lastSampleDown = t.bytesDown;
+      t.bytesUpPerSec = 0;
+      t.bytesDownPerSec = 0;
+    }
+    final now = DateTime.now();
+    _lastActivityAt = now;
+    _lastPingAt = now;
+    _lastTickAt = now;
+    _lastAutoScanAt = now;
     _pingInFlight = false;
     _pingFailures = 0;
     _probeInFlight = false;
     _probeFailures = 0;
     _forwardFailures = 0;
-    _lastChannelProbeAt = DateTime.now();
+    _lastChannelProbeAt = now;
     _lastForcedProbeAt = null;
 
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -1284,13 +1655,12 @@ class _Engine {
 
       final now = DateTime.now();
       final tickGap = _lastTickAt == null
-          ? Duration.zero
+          ? const Duration(seconds: 1)
           : now.difference(_lastTickAt!);
       _lastTickAt = now;
 
       final client = _client;
       if (client == null || client.isClosed) {
-        // 传输层已经明确关闭：不要继续停留在「已连接」的假象里。
         _ticker?.cancel();
         _ticker = null;
         _enqueue(_recoverClosedClient);
@@ -1298,8 +1668,8 @@ class _Engine {
       }
 
       if (tickGap > const Duration(seconds: 10)) {
-        // 计时器长时间没跑，说明系统刚从睡眠 / 休眠唤醒。此时旧 TCP 连接
-        // 大概率已经半死（对端或 NAT 早就丢了会话），立刻强制探测一次。
+        _log('system wake detected (gap=${tickGap.inSeconds}s), probing',
+            level: 'warn');
         _lastActivityAt = now;
         _lastPingAt = null;
         _pingInFlight = false;
@@ -1308,15 +1678,46 @@ class _Engine {
         return;
       }
 
+      final elapsedSec =
+          (tickGap.inMilliseconds / 1000.0).clamp(0.25, 10.0);
+      var totalUpRate = 0;
+      var totalDownRate = 0;
+      for (final t in _tunnels) {
+        final dUp = t.bytesUp - t.lastSampleUp;
+        final dDown = t.bytesDown - t.lastSampleDown;
+        t.lastSampleUp = t.bytesUp;
+        t.lastSampleDown = t.bytesDown;
+        t.bytesUpPerSec = dUp > 0 ? (dUp / elapsedSec).round() : 0;
+        t.bytesDownPerSec = dDown > 0 ? (dDown / elapsedSec).round() : 0;
+        totalUpRate += t.bytesUpPerSec;
+        totalDownRate += t.bytesDownPerSec;
+      }
+
       final up = _bytesUp;
       final down = _bytesDown;
       final conns = _totalConnections;
-      if (up != _lastUp || down != _lastDown || conns != _lastConns) {
+      final activeConns = _totalActiveConnections;
+
+      final dataChanged = up != _lastUp ||
+          down != _lastDown ||
+          conns != _lastConns ||
+          activeConns != _lastActiveConns;
+      final rateChanged =
+          totalUpRate != _lastUpRate || totalDownRate != _lastDownRate;
+      final rttChanged = _rttMs != _lastSentRtt;
+
+      if (dataChanged) {
+        _lastActivityAt = now;
+      }
+      if (dataChanged || rateChanged || rttChanged) {
         _lastUp = up;
         _lastDown = down;
         _lastConns = conns;
-        _lastActivityAt = now;
-        _sendTraffic();
+        _lastActiveConns = activeConns;
+        _lastUpRate = totalUpRate;
+        _lastDownRate = totalDownRate;
+        _lastSentRtt = _rttMs;
+        _sendTraffic(totalUpRate, totalDownRate);
       }
 
       final idleMinutes = _idleTimeoutMinutes;
@@ -1328,20 +1729,20 @@ class _Engine {
         return;
       }
 
+      // 定时自动扫描远端新端口。
+      final scanInterval = _profile?.autoScanIntervalSeconds ?? 0;
+      if (scanInterval > 0 &&
+          (_lastAutoScanAt == null ||
+              now.difference(_lastAutoScanAt!) >=
+                  Duration(seconds: scanInterval))) {
+        _lastAutoScanAt = now;
+        _enqueue(() => rescan(silent: true));
+      }
+
       _checkAlive();
     });
   }
 
-  /// 连接存活探测。
-  ///
-  /// 分两层：
-  /// 1. **控制面**：定期 ping，判断 TCP / SSH 是否还活着；
-  /// 2. **数据面**：定期真正打开一次 direct-tcpip 通道，判断还能不能转发。
-  ///
-  /// 第 2 层很关键：长时间运行后可能出现「keepalive 正常、界面显示已连接，
-  /// 但新的转发通道开不出来」的情况，只靠 ping 永远发现不了。
-  ///
-  /// [force] 为 true 时（例如连续两次拿不到转发通道、系统刚唤醒）立刻探测。
   void _checkAlive({bool force = false}) {
     final client = _client;
     if (client == null || !_connected) return;
@@ -1361,11 +1762,9 @@ class _Engine {
       _lastForcedProbeAt = now;
     }
     if (_keepAliveUnsupported) {
-      // 该服务端不回复 keepalive：改用通道探测做存活判断。
       _maybeChannelProbe(now, client, force: force);
       return;
     }
-    // 通道探测与 ping 相互独立：ping 正常也照样定期验证数据面。
     _maybeChannelProbe(now, client, force: force);
     if (_pingInFlight) return;
     if (!force) {
@@ -1377,21 +1776,23 @@ class _Engine {
     }
     _lastPingAt = now;
     _pingInFlight = true;
+    final sw = Stopwatch()..start();
     client
         .ping()
         .timeout(const Duration(seconds: 12))
         .then((_) {
+          sw.stop();
           _pingInFlight = false;
           _pingFailures = 0;
+          if (identical(_client, client) && _connected) {
+            _rttMs = sw.elapsedMilliseconds;
+          }
         })
         .catchError((Object _) {
           _pingInFlight = false;
           if (_stopped || _disposed) return;
           _pingFailures++;
-          _log('ping timeout #$_pingFailures');
-          // 单次失败可能只是网络抖动：立刻复测一次再下结论。
-          // 即使是唤醒 / 转发失败触发的 force，也要求连续两次失败，避免
-          // 一次丢包就把本来正常的连接拆掉。
+          _log('ping timeout #$_pingFailures', level: 'warn');
           if (_pingFailures < 2) {
             _lastPingAt = null;
             return;
@@ -1400,10 +1801,6 @@ class _Engine {
         });
   }
 
-  /// 定期做一次通道级探测（默认 20 秒一次）。
-  ///
-  /// 与 ping 的区别：ping 只能证明对端还愿意回 keepalive；通道探测能证明
-  /// 「现在还能为本地端口建立一条新的 SSH 转发通道」。
   void _maybeChannelProbe(
     DateTime now,
     SSHClient client, {
@@ -1422,10 +1819,6 @@ class _Engine {
     _enqueue(() => _onProbeRequest(client));
   }
 
-  /// 本地转发连续失败时的回调。
-  ///
-  /// 这时不能只 ping：ping 成功并不代表还能开转发通道。直接做一次通道
-  /// 探测，探测失败就重建连接。
   void _onForwardFailure() {
     final now = DateTime.now();
     final last = _lastForwardFailureAt;
@@ -1434,7 +1827,7 @@ class _Engine {
     }
     _lastForwardFailureAt = now;
     _forwardFailures++;
-    _log('forward failure #$_forwardFailures');
+    _log('forward failure #$_forwardFailures', level: 'warn');
     if (_forwardFailures < 2) return;
     _forwardFailures = 0;
     final client = _client;
@@ -1448,32 +1841,32 @@ class _Engine {
     _maybeChannelProbe(now, client, force: true);
   }
 
-  /// ping 失败后的裁决：通道还能建起来说明连接活着，否则重建连接。
   Future<void> _verifyOrRecover(SSHClient client) async {
     if (_stopped || _disposed || !identical(_client, client)) return;
     if (await _probeChannel(client)) {
-      // 有回应说明只是不回复 keepalive，别再让 ping 误杀连接。
       _keepAliveUnsupported = true;
       _pingFailures = 0;
       _probeFailures = 0;
+      _log('keepalive unsupported by server, switching to channel probes');
       return;
     }
     if (_stopped || _disposed || !identical(_client, client)) return;
-    _log('recovering: keepalive unresponsive');
+    _log('recovering: keepalive unresponsive', level: 'warn');
     final epoch = ++_epoch;
     await _teardown(epoch: epoch);
     if (_isStale(epoch)) return;
     _scheduleRetry('连接无响应，正在重连');
   }
 
-  /// 主动自检（系统唤醒、服务端不回复 keepalive、定期数据面检查时使用）。
-  ///
-  /// 与 [_verifyOrRecover] 的区别是：这里不会把服务端标记成「不支持
-  /// keepalive」，因为调用方本来就没有用 ping 来判断。
   Future<void> _onProbeRequest(SSHClient client) async {
     try {
       if (_stopped || _disposed || !identical(_client, client)) return;
+      final sw = Stopwatch()..start();
       if (await _probeChannel(client)) {
+        sw.stop();
+        if (_keepAliveUnsupported && identical(_client, client)) {
+          _rttMs = sw.elapsedMilliseconds;
+        }
         if (_probeFailures > 0) _log('channel probe recovered');
         _pingFailures = 0;
         _probeFailures = 0;
@@ -1481,12 +1874,10 @@ class _Engine {
       }
       if (_stopped || _disposed || !identical(_client, client)) return;
       _probeFailures++;
-      _log('channel probe failed #$_probeFailures');
-      // 不等到下一个 20 秒周期，下一次 tick 立刻复测。
+      _log('channel probe failed #$_probeFailures', level: 'warn');
       _lastChannelProbeAt = null;
-      // 单次通道打开超时可能只是服务端一时繁忙；连续两次才重建。
       if (_probeFailures < 2) return;
-      _log('recovering: data plane unresponsive');
+      _log('recovering: data plane unresponsive', level: 'error');
       final epoch = ++_epoch;
       await _teardown(epoch: epoch);
       if (_isStale(epoch)) return;
@@ -1496,23 +1887,17 @@ class _Engine {
     }
   }
 
-  /// 传输层已关闭时的恢复入口。
   Future<void> _recoverClosedClient() async {
     if (_stopped || _disposed) return;
     final client = _client;
     if (client != null && !client.isClosed) return;
-    _log('transport closed, recovering');
+    _log('transport closed, recovering', level: 'warn');
     final epoch = ++_epoch;
     await _teardown(epoch: epoch);
     if (_isStale(epoch)) return;
     _scheduleRetry('连接已断开');
   }
 
-  /// 用「开一个转发通道」确认连接是否还能用。
-  ///
-  /// 端口转发是本应用的核心能力，比 keepalive 全局请求更贴近真实用途。
-  /// 服务端只要回了 channel open 的响应（成功或被拒绝）就说明连接是活的；
-  /// 完全没回应（超时）或客户端/传输已经关闭才算死。
   Future<bool> _probeChannel(SSHClient client) async {
     if (client.isClosed) return false;
     try {
@@ -1524,8 +1909,6 @@ class _Engine {
     } on TimeoutException {
       return false;
     } catch (e) {
-      // 之前这里一律 return true，于是「客户端已关闭」的错误被当成
-      // 「服务端不支持 keepalive」，从此再也不重连 —— 正是假在线的来源。
       if (client.isClosed) return false;
       if (e is SSHSocketError ||
           e is SSHAuthAbortError ||
@@ -1542,13 +1925,13 @@ class _Engine {
           return false;
         }
       }
-      // 通道被服务端拒绝（SSHChannelOpenError）等情况反而证明连接是活的。
       return true;
     }
   }
 
   Future<void> _idleDisconnect() async {
     final minutes = _idleTimeoutMinutes;
+    _log('idle timeout reached (${minutes}m), disconnecting');
     await disconnect();
     if (_disposed || _state != 'idle') return;
     _setState('idle', '空闲 $minutes 分钟，已自动断开');
@@ -1575,7 +1958,7 @@ class _Engine {
     _retry = Timer(Duration(seconds: seconds), () {
       if (!_stopped && !_disposed) _enqueueConnect();
     });
-    _log('retry in ${seconds}s: $reason');
+    _log('retry in ${seconds}s: $reason', level: 'warn');
     _setState('retrying', '$reason · $seconds 秒后重连');
   }
 

@@ -22,7 +22,7 @@ done
 const String kFallbackScanCommand = 'netstat -ano';
 
 final RegExp _listenRe = RegExp(r'\bLISTEN(?:ING)?\b', caseSensitive: false);
-final RegExp _addrRe = RegExp(r'^([0-9A-Za-z_.:\[\]*%\-]+)[:.](\d{1,5})$');
+final RegExp _ipv4Re = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}(?:%[A-Za-z0-9_.\-]+)?$');
 final RegExp _ssProcessRe = RegExp(r'\("([^"]+)"');
 final RegExp _pProcessRe = RegExp(r'(?:^|\s)\d+/([A-Za-z0-9_.@\-]+)');
 
@@ -37,19 +37,24 @@ List<RemotePort> parseListeningPorts(String output) {
     final tokens = line.split(RegExp(r'\s+'));
     if (tokens.isEmpty) continue;
 
-    final proto = tokens.first.toLowerCase();
-    if (proto.startsWith('udp')) continue;
+    final firstLower = tokens.first.toLowerCase();
+    if (firstLower.startsWith('udp') || firstLower.startsWith('unix')) continue;
+
+    final proto = (firstLower == 'listen' ||
+            firstLower == 'listening' ||
+            (!firstLower.startsWith('tcp') &&
+                (line.contains('TCP ') || line.contains('IPv'))))
+        ? 'tcp'
+        : firstLower;
 
     String? address;
     int? port;
 
     for (final token in tokens) {
-      final match = _addrRe.firstMatch(token);
-      if (match == null) continue;
-      final parsed = int.tryParse(match.group(2)!);
-      if (parsed == null || parsed <= 0 || parsed > 65535) continue;
-      address = match.group(1)!;
-      port = parsed;
+      final parsed = _parseAddressPort(token);
+      if (parsed == null) continue;
+      address = parsed.$1;
+      port = parsed.$2;
       break;
     }
 
@@ -65,7 +70,8 @@ List<RemotePort> parseListeningPorts(String output) {
     );
 
     final existing = byPort[port];
-    // 同一端口有多个绑定地址时，优先保留能识别出进程名的记录。
+    // 同一端口有多个绑定地址时，优先保留能识别出进程名的记录，
+    // 其次优先非回环地址（0.0.0.0 / :: 可同时覆盖回环与局域网监听）。
     if (existing == null ||
         (existing.process == null && process != null) ||
         (existing.address.startsWith('127.') && !host.startsWith('127.'))) {
@@ -74,6 +80,75 @@ List<RemotePort> parseListeningPorts(String output) {
   }
 
   return byPort.values.toList()..sort((a, b) => a.port.compareTo(b.port));
+}
+
+/// 从单个 token 解析出 `(address, port)`。
+///
+/// 相比宽松正则，这里明确区分「真正的地址:端口 / 地址.端口」和
+/// 「带版本号的进程名」（例如 lsof 第一列的 `python3.11`、`node20.1`），
+/// 避免把 `python3.11` 误识别为端口 11。
+(String, int)? _parseAddressPort(String token) {
+  if (token.isEmpty) return null;
+
+  // 1) 优先处理 `:` 分隔形式：`0.0.0.0:22`、`[::1]:8000`、`:::8080`、`*:22`、`127.0.0.53%lo:53`
+  final colonIdx = token.lastIndexOf(':');
+  if (colonIdx > 0 && colonIdx < token.length - 1) {
+    final hostPart = token.substring(0, colonIdx);
+    final portPart = token.substring(colonIdx + 1);
+    final port = _validPort(portPart);
+    if (port != null && _isValidColonHost(hostPart)) {
+      return (hostPart, port);
+    }
+  }
+
+  // 2) 再处理 BSD / macOS `netstat -an` 的 `.` 分隔形式：
+  //    `127.0.0.1.631`、`::1.5000`、`*.5900`、`fe80::1%lo0.53`
+  //    严格要求 host 部分是 `*`、IPv4 或含 `:` 的 IPv6，绝不匹配 `python3.11`。
+  final dotIdx = token.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < token.length - 1) {
+    final hostPart = token.substring(0, dotIdx);
+    final portPart = token.substring(dotIdx + 1);
+    final port = _validPort(portPart);
+    if (port != null && _isValidDotHost(hostPart)) {
+      return (hostPart, port);
+    }
+  }
+
+  return null;
+}
+
+int? _validPort(String s) {
+  if (s.isEmpty || s.length > 5) return null;
+  for (var i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    if (c < 48 || c > 57) return null;
+  }
+  final parsed = int.tryParse(s);
+  if (parsed == null || parsed <= 0 || parsed > 65535) return null;
+  return parsed;
+}
+
+bool _isValidColonHost(String host) {
+  if (host == '*' || host == 'localhost') return true;
+  if (_ipv4Re.hasMatch(host)) return true;
+  // IPv6 形式：`[::]`, `[::1]`, `::`, `::1`, `::ffff:127.0.0.1`, `fe80::1%eth0`
+  if (host.startsWith('[') && host.endsWith(']')) {
+    return host.contains(':');
+  }
+  if (host.contains(':')) {
+    // 排除 lsof 里的 `0x...` 或包含非地址字符的片段
+    return RegExp(r'^[0-9A-Fa-f:.\-%]+$').hasMatch(host);
+  }
+  return false;
+}
+
+bool _isValidDotHost(String host) {
+  if (host == '*') return true;
+  if (_ipv4Re.hasMatch(host)) return true;
+  if (host.contains(':') && RegExp(r'^[0-9A-Fa-f:.\-%\[\]]+$').hasMatch(host)) {
+    return true;
+  }
+  return false;
 }
 
 String? _extractProcess(String line, List<String> tokens) {

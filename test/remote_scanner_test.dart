@@ -91,5 +91,26 @@ void main() {
       expect(ports.single.address, '127.0.0.53%lo');
       expect(ports.single.connectHost, '127.0.0.53');
     });
+
+    test('lsof 中带版本号的进程名（如 python3.11）不会被误解析为端口', () {
+      final ports = parseListeningPorts(
+        'COMMAND    PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\n'
+        'python3.11 999 user    5u  IPv4 0x1234567890      0t0  TCP 127.0.0.1:8000 (LISTEN)\n'
+        'node20.1   888 user   12u  IPv6 0xabcdef          0t0  TCP [::1]:3000 (LISTEN)\n',
+      );
+      expect(ports.map((p) => p.port), [3000, 8000]);
+      expect(ports[0].process, 'node20.1');
+      expect(ports[1].process, 'python3.11');
+    });
+
+    test('IPv4-mapped IPv6 地址正确规范化为 IPv4', () {
+      final ports = parseListeningPorts(
+        'LISTEN 0 128 [::ffff:127.0.0.1]:8080 [::]:* users:(("java",pid=10,fd=5))\n'
+        'LISTEN 0 128 [::ffff:0.0.0.0]:9090 [::]:* users:(("go",pid=11,fd=6))\n',
+      );
+      expect(ports.map((p) => p.port), [8080, 9090]);
+      expect(ports[0].connectHost, '127.0.0.1');
+      expect(ports[1].connectHost, '127.0.0.1');
+    });
   });
 }

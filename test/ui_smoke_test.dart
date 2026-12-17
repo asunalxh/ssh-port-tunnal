@@ -10,6 +10,8 @@ import 'package:ssh_tunnal/state/controller.dart';
 import 'package:ssh_tunnal/theme.dart';
 import 'package:ssh_tunnal/ui/detail_page.dart';
 import 'package:ssh_tunnal/ui/home_page.dart';
+import 'package:ssh_tunnal/ui/logs_sheet.dart';
+import 'package:ssh_tunnal/ui/profile_sheet.dart';
 import 'package:ssh_tunnal/ui/settings_page.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -190,5 +192,116 @@ void main() {
     // 默认窗口别太宽
     expect(kWindowOptions.size!.width, lessThanOrEqualTo(900));
     expect(kWindowOptions.minimumSize!.width, lessThanOrEqualTo(720));
+  });
+
+  testWidgets('宽屏桌面自动切换主从分栏工作台', (tester) async {
+    tester.view.physicalSize = const Size(1024, 700);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = await buildController([
+      SshProfile(
+        id: 'desk-1',
+        name: '研发机',
+        host: '10.0.1.9',
+        username: 'dev',
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(wrap(controller, const HomePage()));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(DetailPane), findsOneWidget);
+    expect(find.text('转发端口'), findsOneWidget);
+    expect(find.text('SSH Tunnal'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('PortRule 扩展字段与配置 JSON 导入导出完整往返', () {
+    final original = SshProfile(
+      id: 'p1',
+      name: '生产机',
+      host: '10.1.2.3',
+      port: 2222,
+      username: 'ops',
+      autoScanIntervalSeconds: 60,
+      rules: [
+        PortRule(
+          remotePort: 5432,
+          localPort: 15432,
+          remoteHost: '192.168.10.8',
+          alias: '主数据库',
+          pinned: true,
+          manual: true,
+        ),
+      ],
+    );
+
+    final copied = original.copy();
+    expect(copied.autoScanIntervalSeconds, 60);
+    expect(copied.rules.single.remoteHost, '192.168.10.8');
+    expect(copied.rules.single.alias, '主数据库');
+    expect(copied.rules.single.pinned, isTrue);
+    expect(copied.rules.single.manual, isTrue);
+
+    final exported = Store.exportProfilesJson([original]);
+    final imported = Store.parseImportedProfilesJson(exported);
+    expect(imported.length, 1);
+    expect(imported.single.name, '生产机');
+    expect(imported.single.autoScanIntervalSeconds, 60);
+    expect(imported.single.rules.single.alias, '主数据库');
+    expect(imported.single.rules.single.manual, isTrue);
+  });
+
+  testWidgets('Known Hosts 列表与移除持久化生效', (tester) async {
+    final controller = await buildController(const []);
+    addTearDown(controller.dispose);
+
+    await controller.store.trustHost('10.0.0.1', 22, 'SHA256:abc123');
+    expect(controller.listKnownHosts().length, 1);
+    expect(controller.listKnownHosts().single.hostPort, '10.0.0.1:22');
+
+    await controller.forgetKnownHost('10.0.0.1:22');
+    expect(controller.listKnownHosts(), isEmpty);
+  });
+
+  testWidgets('新建连接表单与诊断日志弹窗可正常渲染', (tester) async {
+    final controller = await buildController([
+      SshProfile(
+        id: 'log-1',
+        name: '测试节点',
+        host: '10.0.0.8',
+        username: 'root',
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: ProfileSheet(onSave: (_, __) async {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('新建连接'), findsOneWidget);
+    expect(find.text('测试连接'), findsOneWidget);
+    expect(find.text('定时自动扫描新端口'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: LogsSheet(session: controller.sessions.single),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('诊断日志 · 测试节点'), findsOneWidget);
+    expect(find.text('暂无匹配的日志记录'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

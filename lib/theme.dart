@@ -12,6 +12,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     required this.surface,
     required this.surfaceHigh,
     required this.outline,
+    required this.outlineStrong,
     required this.text,
     required this.textDim,
     required this.brand,
@@ -19,6 +20,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     required this.success,
     required this.warning,
     required this.danger,
+    required this.shadow,
   });
 
   final Brightness brightness;
@@ -26,6 +28,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color surface;
   final Color surfaceHigh;
   final Color outline;
+  final Color outlineStrong;
   final Color text;
   final Color textDim;
   final Color brand;
@@ -33,37 +36,42 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color success;
   final Color warning;
   final Color danger;
+  final Color shadow;
 
   bool get isDark => brightness == Brightness.dark;
 
   static const AppPalette dark = AppPalette(
     brightness: Brightness.dark,
-    bg: Color(0xFF0B0D12),
-    surface: Color(0xFF14171F),
-    surfaceHigh: Color(0xFF1C2029),
-    outline: Color(0xFF272C38),
-    text: Color(0xFFF3F5F9),
-    textDim: Color(0xFF8A93A6),
-    brand: Color(0xFF6C5CE7),
+    bg: Color(0xFF0A0D14),
+    surface: Color(0xFF121622),
+    surfaceHigh: Color(0xFF1A2030),
+    outline: Color(0xFF242B3D),
+    outlineStrong: Color(0xFF333D56),
+    text: Color(0xFFF3F6FC),
+    textDim: Color(0xFF8C97AE),
+    brand: Color(0xFF7064F6),
     accent: Color(0xFF22D3EE),
     success: Color(0xFF34D399),
     warning: Color(0xFFFBBF24),
     danger: Color(0xFFF87171),
+    shadow: Color(0x55000000),
   );
 
   static const AppPalette light = AppPalette(
     brightness: Brightness.light,
-    bg: Color(0xFFF3F4F9),
+    bg: Color(0xFFF4F6FB),
     surface: Color(0xFFFFFFFF),
-    surfaceHigh: Color(0xFFEDEFF5),
-    outline: Color(0xFFDCE0EA),
-    text: Color(0xFF14161C),
-    textDim: Color(0xFF6B7280),
-    brand: Color(0xFF5B4BDB),
-    accent: Color(0xFF0E8FA8),
+    surfaceHigh: Color(0xFFECEFF7),
+    outline: Color(0xFFDCE2EE),
+    outlineStrong: Color(0xFFC3CCE0),
+    text: Color(0xFF121620),
+    textDim: Color(0xFF647087),
+    brand: Color(0xFF5445E0),
+    accent: Color(0xFF0891B2),
     success: Color(0xFF059669),
-    warning: Color(0xFFB45309),
+    warning: Color(0xFFD97706),
     danger: Color(0xFFDC2626),
+    shadow: Color(0x14121620),
   );
 
   static AppPalette of(BuildContext context) {
@@ -79,6 +87,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     Color? surface,
     Color? surfaceHigh,
     Color? outline,
+    Color? outlineStrong,
     Color? text,
     Color? textDim,
     Color? brand,
@@ -86,6 +95,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     Color? success,
     Color? warning,
     Color? danger,
+    Color? shadow,
   }) {
     return AppPalette(
       brightness: brightness ?? this.brightness,
@@ -93,6 +103,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
       surface: surface ?? this.surface,
       surfaceHigh: surfaceHigh ?? this.surfaceHigh,
       outline: outline ?? this.outline,
+      outlineStrong: outlineStrong ?? this.outlineStrong,
       text: text ?? this.text,
       textDim: textDim ?? this.textDim,
       brand: brand ?? this.brand,
@@ -100,6 +111,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
       success: success ?? this.success,
       warning: warning ?? this.warning,
       danger: danger ?? this.danger,
+      shadow: shadow ?? this.shadow,
     );
   }
 
@@ -112,6 +124,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
       surface: Color.lerp(surface, other.surface, t)!,
       surfaceHigh: Color.lerp(surfaceHigh, other.surfaceHigh, t)!,
       outline: Color.lerp(outline, other.outline, t)!,
+      outlineStrong: Color.lerp(outlineStrong, other.outlineStrong, t)!,
       text: Color.lerp(text, other.text, t)!,
       textDim: Color.lerp(textDim, other.textDim, t)!,
       brand: Color.lerp(brand, other.brand, t)!,
@@ -119,6 +132,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
       success: Color.lerp(success, other.success, t)!,
       warning: Color.lerp(warning, other.warning, t)!,
       danger: Color.lerp(danger, other.danger, t)!,
+      shadow: Color.lerp(shadow, other.shadow, t)!,
     );
   }
 }
@@ -158,6 +172,48 @@ class AppTheme {
     return const ['sans-serif'];
   }
 
+  /// 各平台等宽字体回退，用于端口号、IP、指纹、速率与诊断日志。
+  static List<String> get monoFallback {
+    if (Platform.isWindows) {
+      return const [
+        'Cascadia Mono',
+        'Consolas',
+        'Microsoft YaHei UI',
+        'monospace',
+      ];
+    }
+    if (Platform.isMacOS) {
+      return const ['SF Mono', 'Menlo', 'PingFang SC', 'monospace'];
+    }
+    if (Platform.isLinux) {
+      return const [
+        'JetBrains Mono',
+        'Ubuntu Mono',
+        'DejaVu Sans Mono',
+        'Noto Sans CJK SC',
+        'monospace',
+      ];
+    }
+    return const ['monospace'];
+  }
+
+  /// 等宽数字样式（带表格数字特性，避免速率与计时跳动）。
+  static TextStyle monoStyle({
+    double? fontSize,
+    FontWeight weight = AppWeight.regular,
+    Color? color,
+    double? height,
+  }) {
+    return TextStyle(
+      fontSize: fontSize,
+      fontWeight: weight,
+      color: color,
+      height: height,
+      fontFamilyFallback: monoFallback,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+  }
+
   static ThemeData light() => _build(AppPalette.light);
 
   static ThemeData dark() => _build(AppPalette.dark);
@@ -171,6 +227,7 @@ class AppTheme {
       primary: p.brand,
       secondary: p.accent,
       error: p.danger,
+      outline: p.outline,
     );
 
     final base = ThemeData(useMaterial3: true, colorScheme: scheme);
@@ -191,7 +248,7 @@ class AppTheme {
         elevation: 0,
         centerTitle: false,
         titleTextStyle: _style(
-          fontSize: 19,
+          fontSize: 18,
           weight: AppWeight.bold,
           color: p.text,
         ),
@@ -201,12 +258,16 @@ class AppTheme {
         backgroundColor: p.surface,
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: p.surface,
         surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side: BorderSide(color: p.outline),
+        ),
         titleTextStyle: _style(
           fontSize: 17,
           weight: AppWeight.bold,
@@ -214,36 +275,62 @@ class AppTheme {
         ),
         contentTextStyle: _style(fontSize: 14, color: p.text),
       ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: p.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: p.outline),
+        ),
+        textStyle: _style(fontSize: 13.5, color: p.text),
+      ),
+      tooltipTheme: TooltipThemeData(
+        decoration: BoxDecoration(
+          color: p.isDark ? p.surfaceHigh : const Color(0xFF1F2430),
+          borderRadius: BorderRadius.circular(8),
+          border: p.isDark ? Border.all(color: p.outlineStrong) : null,
+        ),
+        textStyle: _style(fontSize: 12, color: Colors.white),
+        waitDuration: const Duration(milliseconds: 450),
+      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: p.surfaceHigh,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 13,
+        ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide.none,
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide(color: p.outline),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide.none,
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide(color: p.outline),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: p.brand, width: 1.4),
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide(color: p.brand, width: 1.5),
         ),
-        hintStyle: _style(color: p.textDim),
-        labelStyle: _style(color: p.textDim),
-        floatingLabelStyle: _style(color: p.brand),
+        hintStyle: _style(fontSize: 13.5, color: p.textDim),
+        labelStyle: _style(fontSize: 13.5, color: p.textDim),
+        floatingLabelStyle: _style(fontSize: 13, color: p.brand),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
               ? Colors.white
-              : (p.isDark ? const Color(0xFF6B7280) : const Color(0xFFFAFAFA)),
+              : (p.isDark ? const Color(0xFF7B8499) : const Color(0xFFFAFAFA)),
         ),
         trackColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
               ? p.brand
               : (p.isDark ? p.surfaceHigh : const Color(0xFFCBD2E0)),
+        ),
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? Colors.transparent
+              : p.outline,
         ),
       ),
       dividerTheme: DividerThemeData(
@@ -252,44 +339,74 @@ class AppTheme {
         space: 1,
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: p.isDark ? p.surfaceHigh : const Color(0xFF2B303B),
-        contentTextStyle: _style(color: Colors.white),
+        backgroundColor: p.isDark ? p.surfaceHigh : const Color(0xFF1F2430),
+        contentTextStyle: _style(fontSize: 13.5, color: Colors.white),
         behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: p.brand,
           foregroundColor: Colors.white,
-          textStyle: _style(weight: AppWeight.bold),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+          textStyle: _style(fontSize: 14, weight: AppWeight.bold),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(13),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: p.text,
+          side: BorderSide(color: p.outlineStrong),
+          textStyle: _style(fontSize: 13.5, weight: AppWeight.bold),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
           ),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: p.brand,
-          textStyle: _style(weight: AppWeight.bold),
+          textStyle: _style(fontSize: 13.5, weight: AppWeight.bold),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
         ),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
         style: ButtonStyle(
           backgroundColor: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.selected)
-                ? p.brand.withValues(alpha: p.isDark ? 0.22 : 0.14)
+                ? p.brand.withValues(alpha: p.isDark ? 0.24 : 0.14)
                 : p.surfaceHigh,
           ),
           side: WidgetStatePropertyAll(BorderSide(color: p.outline)),
-          foregroundColor: WidgetStatePropertyAll(p.text),
-          textStyle: WidgetStatePropertyAll(_style(weight: AppWeight.bold)),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) =>
+                states.contains(WidgetState.selected) ? p.brand : p.text,
+          ),
+          textStyle: WidgetStatePropertyAll(
+            _style(fontSize: 13, weight: AppWeight.bold),
+          ),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
         ),
       ),
       listTileTheme: ListTileThemeData(
-        titleTextStyle: _style(fontSize: 15, color: p.text),
+        titleTextStyle: _style(fontSize: 14.5, color: p.text),
         subtitleTextStyle: _style(fontSize: 12, color: p.textDim),
         iconColor: p.textDim,
+      ),
+      scrollbarTheme: ScrollbarThemeData(
+        thumbVisibility: const WidgetStatePropertyAll(false),
+        thickness: const WidgetStatePropertyAll(5),
+        radius: const Radius.circular(8),
+        thumbColor: WidgetStatePropertyAll(
+          p.textDim.withValues(alpha: 0.35),
+        ),
       ),
     );
   }

@@ -7,6 +7,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
 
+/// 已信任主机指纹记录。
+class KnownHostEntry {
+  const KnownHostEntry({required this.hostPort, required this.fingerprint});
+
+  final String hostPort;
+  final String fingerprint;
+}
+
 /// 配置与凭据持久化。
 ///
 /// 普通配置写在 [SharedPreferences]，密码/私钥写在 App 数据目录下的
@@ -79,6 +87,45 @@ class Store {
     );
   }
 
+  /// 将连接配置导出为格式化 JSON（刻意不包含密码与私钥，确保安全）。
+  static String exportProfilesJson(List<SshProfile> profiles) {
+    const encoder = JsonEncoder.withIndent('  ');
+    return encoder.convert(<String, dynamic>{
+      'schema': 'ssh-tunnal-profiles-v1',
+      'exportedAt': DateTime.now().toIso8601String(),
+      'profiles': profiles.map((p) => p.toJson()).toList(),
+    });
+  }
+
+  /// 解析导出的配置 JSON，支持对象包装格式或纯数组格式。
+  static List<SshProfile> parseImportedProfilesJson(String raw) {
+    final decoded = jsonDecode(raw);
+    List<dynamic> list;
+    if (decoded is Map<String, dynamic> && decoded['profiles'] is List) {
+      list = decoded['profiles'] as List<dynamic>;
+    } else if (decoded is List) {
+      list = decoded;
+    } else {
+      throw const FormatException('JSON 格式不正确，需要包含 profiles 数组');
+    }
+    final result = <SshProfile>[];
+    for (final item in list) {
+      if (item is! Map) continue;
+      final map = item.cast<String, dynamic>();
+      if ((map['host'] as String? ?? '').trim().isEmpty ||
+          (map['username'] as String? ?? '').trim().isEmpty) {
+        continue;
+      }
+      final copyMap = Map<String, dynamic>.from(map);
+      if ((copyMap['id'] as String? ?? '').trim().isEmpty) {
+        copyMap['id'] =
+            '${DateTime.now().microsecondsSinceEpoch}-${result.length}';
+      }
+      result.add(SshProfile.fromJson(copyMap));
+    }
+    return result;
+  }
+
   // ----------------------------------------------------------------- secrets
 
   Future<SshSecrets> loadSecrets(String profileId) async {
@@ -144,6 +191,37 @@ class Store {
     return _prefs.remove('$_kHostKeyPrefix$host:$port');
   }
 
+  List<KnownHostEntry> listKnownHosts() {
+    final result = <KnownHostEntry>[];
+    for (final key in _prefs.getKeys()) {
+      if (!key.startsWith(_kHostKeyPrefix)) continue;
+      final fp = _prefs.getString(key);
+      if (fp == null || fp.isEmpty) continue;
+      result.add(
+        KnownHostEntry(
+          hostPort: key.substring(_kHostKeyPrefix.length),
+          fingerprint: fp,
+        ),
+      );
+    }
+    result.sort((a, b) => a.hostPort.compareTo(b.hostPort));
+    return result;
+  }
+
+  Future<void> forgetHostByKey(String hostPort) {
+    return _prefs.remove('$_kHostKeyPrefix$hostPort');
+  }
+
+  Future<void> clearKnownHosts() async {
+    final keys = _prefs
+        .getKeys()
+        .where((k) => k.startsWith(_kHostKeyPrefix))
+        .toList();
+    for (final key in keys) {
+      await _prefs.remove(key);
+    }
+  }
+
   // ---------------------------------------------------------------- settings
 
   bool get autostart => _prefs.getBool(_kAutostart) ?? false;
@@ -151,7 +229,8 @@ class Store {
 
   /// 开机自启时以无 GUI 方式在后台运行。
   bool get startHeadless => _prefs.getBool(_kHeadless) ?? true;
-  Future<void> setStartHeadless(bool value) => _prefs.setBool(_kHeadless, value);
+  Future<void> setStartHeadless(bool value) =>
+      _prefs.setBool(_kHeadless, value);
 
   /// 点击关闭窗口时最小化到托盘而不是退出。
   bool get minimizeToTray => _prefs.getBool(_kTray) ?? true;

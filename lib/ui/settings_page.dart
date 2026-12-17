@@ -1,8 +1,13 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/autostart.dart';
+import '../core/ssh_engine.dart';
 import '../core/updater.dart';
+import '../data/store.dart';
 import '../state/controller.dart';
 import '../theme.dart';
 import '../version.dart';
@@ -15,17 +20,61 @@ class SettingsPage extends StatelessWidget {
     final controller = context.watch<AppController>();
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 36),
-        children: [
-          _Section(title: '外观', child: _appearance(context, controller)),
-          _Section(title: '启动', child: _startup(context, controller)),
-          _Section(title: '端口', child: _ports(context, controller)),
-          _Section(title: '连接', child: _connections(context, controller)),
-          _Section(title: '空闲断开', child: _idle(context, controller)),
-          _Section(title: '更新', child: _UpdateTile(controller: controller)),
-          _Section(title: '关于', child: _about(context)),
-        ],
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 740),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+            children: [
+              _Section(
+                title: '外观',
+                icon: Icons.palette_outlined,
+                child: _appearance(context, controller),
+              ),
+              _Section(
+                title: '启动',
+                icon: Icons.rocket_launch_outlined,
+                child: _startup(context, controller),
+              ),
+              _Section(
+                title: '端口',
+                icon: Icons.tune_rounded,
+                child: _ports(context, controller),
+              ),
+              _Section(
+                title: '连接',
+                icon: Icons.hub_outlined,
+                child: _connections(context, controller),
+              ),
+              _Section(
+                title: '空闲断开',
+                icon: Icons.timer_outlined,
+                child: _idle(context, controller),
+              ),
+              _Section(
+                title: '安全与信任主机',
+                icon: Icons.verified_user_outlined,
+                child: _knownHosts(context, controller),
+              ),
+              _Section(
+                title: '配置备份',
+                icon: Icons.import_export_rounded,
+                child: _backup(context, controller),
+              ),
+              _Section(
+                title: '更新',
+                icon: Icons.system_update_alt_rounded,
+                child: _UpdateTile(controller: controller),
+              ),
+              _Section(
+                title: '关于',
+                icon: Icons.info_outline_rounded,
+                child: _about(context),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -37,7 +86,7 @@ class SettingsPage extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('主题', style: TextStyle(fontSize: 15, color: p.text)),
+        Text('主题', style: TextStyle(fontSize: 14.5, color: p.text)),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
@@ -79,14 +128,16 @@ class SettingsPage extends StatelessWidget {
           _switchRow(
             context,
             title: '开机自启动',
-            subtitle: '写入系统登录项，自动带上 --headless',
+            subtitle: controller.startHeadless
+                ? '写入系统登录项，以无界面方式在后台运行（--headless）'
+                : '写入系统登录项，登录时直接打开主界面',
             value: controller.autostart,
             onChanged: controller.setAutostart,
           ),
         _switchRow(
           context,
           title: '自启动时无界面运行',
-          subtitle: '后台建立隧道，可从托盘唤醒',
+          subtitle: '后台建立隧道，可从托盘唤醒（开启自启动时自动同步）',
           value: controller.startHeadless,
           onChanged: controller.setStartHeadless,
         ),
@@ -115,10 +166,26 @@ class SettingsPage extends StatelessWidget {
   Widget _ports(BuildContext context, AppController controller) {
     final p = context.palette;
     final ports = controller.defaultOffPorts.toList()..sort();
+    final isDefault = ports.length == 1 && ports.first == 22;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('默认关闭的端口', style: TextStyle(fontSize: 15, color: p.text)),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '默认关闭的端口',
+                style: TextStyle(fontSize: 14.5, color: p.text),
+              ),
+            ),
+            if (!isDefault)
+              TextButton(
+                onPressed: () => controller.setDefaultOffPorts(const {22}),
+                child: const Text('恢复默认（22）'),
+              ),
+          ],
+        ),
         const SizedBox(height: 4),
         Text(
           '这些端口在扫描到后不会自动转发，可用于跳过 22 之类的管理端口。'
@@ -134,7 +201,7 @@ class SettingsPage extends StatelessWidget {
             for (final port in ports)
               InputChip(
                 label: Text('$port'),
-                labelStyle: TextStyle(fontSize: 13, color: p.text),
+                labelStyle: AppTheme.monoStyle(fontSize: 13, color: p.text),
                 backgroundColor: p.surfaceHigh,
                 side: BorderSide(color: p.outline),
                 deleteIconColor: p.textDim,
@@ -162,34 +229,69 @@ class SettingsPage extends StatelessWidget {
     AppController controller,
   ) async {
     final textController = TextEditingController();
-    final port = await showDialog<int>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('添加端口'),
-        content: TextField(
-          controller: textController,
-          keyboardType: TextInputType.number,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: '1 - 65535'),
-          onSubmitted: (value) =>
-              Navigator.of(context).pop(int.tryParse(value.trim())),
+    String? error;
+    try {
+      final port = await showDialog<int>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('添加端口'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: textController,
+                  keyboardType: TextInputType.number,
+                  autofocus: true,
+                  decoration: const InputDecoration(hintText: '1 - 65535'),
+                  onSubmitted: (value) {
+                    final parsed = int.tryParse(value.trim());
+                    if (parsed == null || parsed < 1 || parsed > 65535) {
+                      setDialogState(() => error = '请输入 1 - 65535 之间的端口号');
+                      return;
+                    }
+                    Navigator.of(context).pop(parsed);
+                  },
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    error!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.palette.danger,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final parsed = int.tryParse(textController.text.trim());
+                  if (parsed == null || parsed < 1 || parsed > 65535) {
+                    setDialogState(() => error = '请输入 1 - 65535 之间的端口号');
+                    return;
+                  }
+                  Navigator.of(context).pop(parsed);
+                },
+                child: const Text('添加'),
+              ),
+            ],
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(
-              context,
-            ).pop(int.tryParse(textController.text.trim())),
-            child: const Text('添加'),
-          ),
-        ],
-      ),
-    );
-    if (port == null || port < 1 || port > 65535) return;
-    await controller.setDefaultOffPorts({...controller.defaultOffPorts, port});
+      );
+      if (port == null || port < 1 || port > 65535) return;
+      await controller
+          .setDefaultOffPorts({...controller.defaultOffPorts, port});
+    } finally {
+      textController.dispose();
+    }
   }
 
   // ------------------------------------------------------------------ 连接
@@ -199,9 +301,8 @@ class SettingsPage extends StatelessWidget {
       children: [
         Expanded(
           child: OutlinedButton.icon(
-            onPressed: controller.sessions.isEmpty
-                ? null
-                : controller.connectAll,
+            onPressed:
+                controller.sessions.isEmpty ? null : controller.connectAll,
             icon: const Icon(Icons.bolt_rounded, size: 19),
             label: const Text('全部连接'),
           ),
@@ -209,9 +310,8 @@ class SettingsPage extends StatelessWidget {
         const SizedBox(width: 12),
         Expanded(
           child: OutlinedButton.icon(
-            onPressed: controller.sessions.isEmpty
-                ? null
-                : controller.disconnectAll,
+            onPressed:
+                controller.sessions.isEmpty ? null : controller.disconnectAll,
             icon: const Icon(Icons.link_off_rounded, size: 19),
             label: const Text('全部断开'),
           ),
@@ -238,8 +338,6 @@ class SettingsPage extends StatelessWidget {
         DropdownButtonFormField<int>(
           initialValue: current,
           isDense: true,
-          // 菜单弹层背景/文字/箭头都显式取 AppPalette，否则深色主题下
-          // 会退回 Material 默认的浅色菜单。
           dropdownColor: p.surfaceHigh,
           borderRadius: BorderRadius.circular(12),
           iconEnabledColor: p.textDim,
@@ -283,15 +381,272 @@ class SettingsPage extends StatelessWidget {
     );
   }
 
+  // ------------------------------------------------------------- Known Hosts
+
+  Widget _knownHosts(BuildContext context, AppController controller) {
+    final p = context.palette;
+    final hosts = controller.listKnownHosts();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                hosts.isEmpty
+                    ? '暂无已记录的主机指纹（首次连接时会自动记录 TOFU 指纹）。'
+                    : '已记录 ${hosts.length} 台主机的 SSH 指纹。重装系统后可在此移除旧指纹。',
+                style: TextStyle(fontSize: 12, color: p.textDim, height: 1.5),
+              ),
+            ),
+            if (hosts.isNotEmpty)
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: p.danger),
+                onPressed: controller.clearKnownHosts,
+                child: const Text('全部清除'),
+              ),
+          ],
+        ),
+        if (hosts.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          for (final h in hosts)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: p.surfaceHigh,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: p.outline),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          h.hostPort,
+                          style: AppTheme.monoStyle(
+                            fontSize: 12.5,
+                            weight: AppWeight.bold,
+                            color: p.text,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          h.fingerprint,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTheme.monoStyle(
+                            fontSize: 10.5,
+                            color: p.textDim,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '移除指纹',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 18,
+                      color: p.textDim,
+                    ),
+                    onPressed: () => controller.forgetKnownHost(h.hostPort),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  // --------------------------------------------------------------- 配置备份
+
+  Widget _backup(BuildContext context, AppController controller) {
+    final p = context.palette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '导出或导入主机配置与端口规则（JSON 格式，不包含密码与私钥以保障安全）。',
+          style: TextStyle(fontSize: 12, color: p.textDim, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: controller.sessions.isEmpty
+                    ? null
+                    : () async {
+                        final json = controller.exportProfilesJson();
+                        await Clipboard.setData(ClipboardData(text: json));
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                '已将 ${controller.sessions.length} 个配置复制到剪贴板',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.copy_all_rounded, size: 18),
+                label: const Text('导出 JSON'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => _importJsonDialog(context, controller),
+                icon: const Icon(Icons.paste_rounded, size: 18),
+                label: const Text('导入 JSON'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _importJsonDialog(
+    BuildContext context,
+    AppController controller,
+  ) async {
+    final textCtrl = TextEditingController();
+    String? error;
+    try {
+      final raw = await showDialog<String>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('导入配置 JSON'),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: textCtrl,
+                    maxLines: 8,
+                    style: AppTheme.monoStyle(
+                      fontSize: 12,
+                      color: context.palette.text,
+                    ),
+                    decoration: const InputDecoration(
+                      hintText: '粘贴之前导出的 JSON 文本…',
+                    ),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      error!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: context.palette.danger,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  try {
+                    final parsed =
+                        Store.parseImportedProfilesJson(textCtrl.text.trim());
+                    if (parsed.isEmpty) {
+                      setDialogState(() => error = '未解析到有效的连接配置');
+                      return;
+                    }
+                    Navigator.of(context).pop(textCtrl.text.trim());
+                  } catch (e) {
+                    setDialogState(() => error = '解析失败：$e');
+                  }
+                },
+                child: const Text('导入'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (raw == null) return;
+      final profiles = Store.parseImportedProfilesJson(raw);
+      final count = await controller.importProfiles(profiles);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已导入 $count 个连接配置（请补充各自凭据）')),
+        );
+      }
+    } finally {
+      textCtrl.dispose();
+    }
+  }
+
   // ------------------------------------------------------------------ 关于
 
   Widget _about(BuildContext context) {
     final p = context.palette;
-    return Text(
-      'SSH Tunnal · 自动端口转发\n'
-      '登录被穿透端后执行内置命令扫描其本地监听端口，'
-      '再按需建立隧道映射到本机 127.0.0.1。',
-      style: TextStyle(fontSize: 12.5, color: p.textDim, height: 1.6),
+    final logPath = resolveEngineLogPath();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'SSH Tunnal v$kAppVersion · ${Platform.operatingSystem}',
+          style: AppTheme.monoStyle(
+            fontSize: 13.5,
+            weight: AppWeight.bold,
+            color: p.text,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '登录被穿透端后执行内置命令扫描其本地监听端口，再按需建立隧道映射到本机。'
+          '优先协商 ChaCha20-Poly1305 / AES-CTR 高速加密通道，支持控制面 + 数据面双层存活探测。',
+          style: TextStyle(fontSize: 12.5, color: p.textDim, height: 1.6),
+        ),
+        if (logPath != null) ...[
+          const SizedBox(height: 10),
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: logPath));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('已复制诊断日志路径'),
+                  duration: Duration(milliseconds: 1200),
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Icon(Icons.description_outlined, size: 15, color: p.textDim),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '日志：$logPath',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.monoStyle(fontSize: 11.5, color: p.accent),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -307,7 +662,7 @@ class SettingsPage extends StatelessWidget {
     final p = context.palette;
     return SwitchListTile.adaptive(
       contentPadding: EdgeInsets.zero,
-      title: Text(title, style: TextStyle(fontSize: 15, color: p.text)),
+      title: Text(title, style: TextStyle(fontSize: 14.5, color: p.text)),
       subtitle: Text(
         subtitle,
         style: TextStyle(fontSize: 12, color: p.textDim),
@@ -396,9 +751,8 @@ class _UpdateTileState extends State<_UpdateTile> {
         onProgress: (received, total) {
           if (!mounted) return;
           setState(() {
-            _progress = total > 0
-                ? (received / total).clamp(0, 1).toDouble()
-                : null;
+            _progress =
+                total > 0 ? (received / total).clamp(0, 1).toDouble() : null;
           });
         },
       );
@@ -428,41 +782,46 @@ class _UpdateTileState extends State<_UpdateTile> {
     final controller = TextEditingController(
       text: widget.controller.updateToken,
     );
-    final value = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('GitHub Token'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              '公开仓库可留空。私有仓库需要填一个具备 repo 读取权限的 token。',
-              style: TextStyle(fontSize: 12),
+    try {
+      final value = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('GitHub Token'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '公开仓库可留空。私有仓库需要填一个具备 repo 读取权限的 token。',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                obscureText: true,
+                decoration:
+                    const InputDecoration(hintText: 'ghp_... 或 github_pat_...'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              obscureText: true,
-              decoration: const InputDecoration(hintText: 'ghp_... 或 github_pat_...'),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(controller.text),
+              child: const Text('保存'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    );
-    if (value == null) return;
-    await widget.controller.setUpdateToken(value);
+      );
+      if (value == null) return;
+      await widget.controller.setUpdateToken(value);
+    } finally {
+      controller.dispose();
+    }
   }
 
   @override
@@ -474,7 +833,7 @@ class _UpdateTileState extends State<_UpdateTile> {
       children: [
         Text(
           '当前版本 v$kAppVersion',
-          style: TextStyle(fontSize: 14, color: p.text),
+          style: AppTheme.monoStyle(fontSize: 14, color: p.text),
         ),
         const SizedBox(height: 4),
         Text(
@@ -501,6 +860,40 @@ class _UpdateTileState extends State<_UpdateTile> {
             ),
           ],
         ),
+        if (_info != null && _info!.notes.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: p.surfaceHigh,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: p.outline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'v${_info!.version} 更新说明',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: AppWeight.bold,
+                    color: p.text,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _info!.notes,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: p.textDim,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         if (_info != null && _asset != null) ...[
           const SizedBox(height: 12),
           SizedBox(
@@ -540,23 +933,26 @@ class _UpdateTileState extends State<_UpdateTile> {
 }
 
 class _Section extends StatelessWidget {
-  const _Section({required this.title, required this.child});
+  const _Section({
+    required this.title,
+    required this.icon,
+    required this.child,
+  });
 
   final String title;
+  final IconData icon;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
-      // 用 Material 而不是带背景色的 Container：SwitchListTile 的水波纹
-      // 需要画在最近的 Material 上，否则会被背景色盖住。
+      padding: const EdgeInsets.only(bottom: 16),
       child: Material(
         color: p.surface,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(18),
           side: BorderSide(color: p.outline),
         ),
         child: Padding(
@@ -564,15 +960,22 @@ class _Section extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: p.textDim,
-                  letterSpacing: 0.6,
-                ),
+              Row(
+                children: [
+                  Icon(icon, size: 15, color: p.brand),
+                  const SizedBox(width: 7),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: AppWeight.bold,
+                      color: p.textDim,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               child,
             ],
           ),

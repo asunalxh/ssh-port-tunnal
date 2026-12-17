@@ -18,7 +18,7 @@ import 'ui/home_page.dart';
 /// 一起重绘，导致最小化 / 最大化 / 关闭按钮不可见。标题栏明暗改由
 /// [WindowManager.setBrightness]（`DWMWA_USE_IMMERSIVE_DARK_MODE`）处理。
 const WindowOptions kWindowOptions = WindowOptions(
-  size: Size(860, 640),
+  size: Size(880, 640),
   minimumSize: Size(700, 520),
   center: true,
   title: 'SSH Tunnal',
@@ -36,7 +36,7 @@ class SshTunnalApp extends StatelessWidget {
 
   final AppController controller;
 
-  // ThemeData 构造成本不低，而 controller 每秒都会通知一次，这里缓存。
+  // ThemeData 构造成本不低，缓存静态实例避免重复构建。
   static final ThemeData _light = AppTheme.light();
   static final ThemeData _dark = AppTheme.dark();
 
@@ -44,22 +44,25 @@ class SshTunnalApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return ChangeNotifierProvider<AppController>.value(
       value: controller,
-      child: Consumer<AppController>(
-        builder: (context, state, _) => ValueListenableBuilder<bool>(
+      // 仅在 themeMode 变化时重建 MaterialApp，避免连接状态/端口变更导致整棵应用树重建。
+      child: Selector<AppController, ThemeMode>(
+        selector: (_, state) => state.themeMode,
+        builder: (context, themeMode, child) => ValueListenableBuilder<bool>(
           valueListenable: appActive,
-          builder: (context, active, child) => TickerMode(
+          builder: (context, active, innerChild) => TickerMode(
             enabled: active,
-            child: child!,
+            child: innerChild!,
           ),
           child: MaterialApp(
             title: 'SSH Tunnal',
             debugShowCheckedModeBanner: false,
             theme: _light,
             darkTheme: _dark,
-            themeMode: state.themeMode,
-            home: const _Shell(),
+            themeMode: themeMode,
+            home: child,
           ),
         ),
+        child: const _Shell(),
       ),
     );
   }
@@ -76,6 +79,7 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   late final AppController _controller;
 
   Brightness? _windowBrightness;
+  String? _lastTraySignature;
 
   @override
   void initState() {
@@ -83,7 +87,6 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     _controller = context.read<AppController>();
     _controller.confirmHostKeyChange = _confirmHostKeyChange;
     if (isDesktop) {
-      // 连接状态变化时同步刷新托盘菜单。
       _controller.addListener(_refreshTrayMenu);
       _initDesktop();
     }
@@ -96,15 +99,46 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     String fingerprint,
   ) async {
     if (!mounted) return false;
+    final p = context.palette;
     final result = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (context) => AlertDialog(
-        title: const Text('主机指纹已变更'),
-        content: Text(
-          '$host:$port 的主机密钥与上次记录的不一致，可能是对方重装了系统。\n\n'
-          '新指纹：\n$fingerprint\n\n'
-          '确认这是你的服务器再继续，否则可能存在中间人攻击。',
+        title: Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: p.warning, size: 22),
+            const SizedBox(width: 8),
+            const Text('主机指纹已变更'),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '$host:$port 的主机密钥与上次记录的不一致，可能是对方重装了系统。',
+              style: TextStyle(fontSize: 13.5, color: p.text, height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: p.surfaceHigh,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: p.outline),
+              ),
+              child: SelectableText(
+                fingerprint,
+                style: AppTheme.monoStyle(fontSize: 12, color: p.accent),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '确认这是你的服务器再继续，否则可能存在中间人攻击。',
+              style: TextStyle(fontSize: 12.5, color: p.textDim, height: 1.5),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -126,8 +160,6 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     super.didChangeDependencies();
     if (!isDesktop) return;
     // 主题切换时同步原生标题栏明暗。
-    // 注意不要用 setBackgroundColor：它在 Windows 上会重绘整个非客户区，
-    // 把最小化 / 最大化 / 关闭按钮一并盖掉。
     final brightness = Theme.of(context).brightness;
     if (_windowBrightness == brightness) return;
     _windowBrightness = brightness;
@@ -143,22 +175,30 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
         Platform.isWindows ? 'assets/tray.ico' : 'assets/tray.png',
       );
       await trayManager.setToolTip('SSH Tunnal');
-      _refreshTrayMenu();
+      _refreshTrayMenu(force: true);
     } catch (_) {
       // 托盘 / 窗口能力不可用时忽略，应用仍可正常使用。
     }
   }
 
-  /// 按当前配置与连接状态重建托盘菜单。
-  ///
-  /// 每个节点是一个复选项（勾选=已连接/连接中），点击即单独连接/断开该节点；
-  /// 节点统一收进「节点」子菜单，避免节点多时主菜单过长。状态变化由
-  /// controller 监听自动刷新（流量变化不再触发，避免频繁重建）。
-  void _refreshTrayMenu() {
+  /// 按当前配置与连接状态重建托盘菜单（带轻量签名去重，避免无关状态变化反复重建原生菜单）。
+  void _refreshTrayMenu({bool force = false}) {
     if (!isDesktop) return;
     final sessions = _controller.sessions;
-    final online = sessions.where((s) => s.isOnline).length;
+    final online = _controller.onlineCount;
+    final anyActive = _controller.anyActive;
+    final activeTunnels = _controller.activeTunnelCount;
     final total = sessions.length;
+
+    final sig = '$total|$online|$anyActive|$activeTunnels|'
+        '${sessions.map((s) => '${s.profile.id}:${s.profile.name}:${s.isActive}').join(',')}';
+    if (!force && sig == _lastTraySignature) return;
+    _lastTraySignature = sig;
+
+    final tooltip = online > 0
+        ? 'SSH Tunnal · $online 在线 · $activeTunnels 隧道'
+        : 'SSH Tunnal';
+    trayManager.setToolTip(tooltip).catchError((Object _) {});
 
     final nodeItems = <MenuItem>[
       if (sessions.isEmpty)
@@ -168,9 +208,9 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
           MenuItem.checkbox(
             key: 'node:${session.profile.id}',
             label: session.profile.name,
-            checked: session.isOnline || session.isBusy,
+            checked: session.isActive,
             onClick: (item) {
-              final connect = !(session.isOnline || session.isBusy);
+              final connect = !session.isActive;
               item.checked = connect;
               if (connect) {
                 session.connect();
@@ -191,7 +231,7 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
         ),
         MenuItem.separator(),
         MenuItem(key: 'connect', label: '全部连接', disabled: sessions.isEmpty),
-        MenuItem(key: 'disconnect', label: '全部断开', disabled: online == 0),
+        MenuItem(key: 'disconnect', label: '全部断开', disabled: !anyActive),
         MenuItem.separator(),
         MenuItem(key: 'exit', label: '退出'),
       ],
@@ -267,7 +307,6 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   }
 
   Future<void> _exit() async {
-    // 先隐藏窗口给用户即时反馈，再快速收尾；不等后台 SSH 引擎慢慢断开。
     try {
       await windowManager.hide();
     } catch (_) {}
@@ -275,16 +314,11 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
       unawaited(session.disconnect());
     }
     try {
-      await trayManager
-          .destroy()
-          .timeout(const Duration(milliseconds: 400));
+      await trayManager.destroy().timeout(const Duration(milliseconds: 400));
     } catch (_) {}
     try {
-      await windowManager
-          .destroy()
-          .timeout(const Duration(milliseconds: 400));
+      await windowManager.destroy().timeout(const Duration(milliseconds: 400));
     } catch (_) {}
-    // 后台 isolate / socket 随进程退出一起回收。
     exit(0);
   }
 
