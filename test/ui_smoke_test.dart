@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ssh_tunnal/app.dart';
 import 'package:ssh_tunnal/core/autostart.dart';
 import 'package:ssh_tunnal/core/ssh_session.dart';
+import 'package:ssh_tunnal/core/window_shape.dart';
 import 'package:ssh_tunnal/data/credential_vault.dart';
 import 'package:ssh_tunnal/data/store.dart';
 import 'package:ssh_tunnal/models.dart';
@@ -384,14 +385,95 @@ void main() {
     expect(controller.floatingScale, closeTo(1.15, 0.001));
     expect(tester.takeException(), isNull);
 
-    // 4. 从展开菜单进入节点与活动端口完整面板（在线节点 StatusDot 有呼吸循环动画，用 pump 验证）
+    // 4. 从展开菜单进入节点与活动端口完整面板
     await tester.tap(find.text('展开节点与活动端口面板'));
     tester.view.physicalSize =
         floatingWindowSizeFor(FloatingPanelMode.expanded, 1.15);
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
     expect(lastMode, FloatingPanelMode.expanded);
     expect(find.text('云主机'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 最小窗口宽度限制下缩小悬浮球不裁切、不溢出', (tester) async {
+    final controller = await buildController(const []);
+    addTearDown(controller.dispose);
+    await controller.setFloatingScale(0.85);
+
+    // 模拟 Windows SM_CXMINTRACK 把 70x70 窗口强制拉宽为 136x70 的场景
+    tester.view.physicalSize = const Size(136, 70);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      wrap(
+        controller,
+        FloatingOverlayView(
+          onRestoreMain: () {},
+          onModeChanged: (_) {},
+          onHideToTray: () {},
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('0 B/s'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('悬浮窗展开位置判定：靠右向左展开、靠底向上展开且支持多显示器', () {
+    const primary = Rect.fromLTWH(0, 0, 1920, 1040);
+    const secondary = Rect.fromLTWH(1920, 0, 2560, 1400);
+
+    // 1. 屏幕左上角：正常向右下展开
+    final topLeft = clampFloatingRect(
+      anchorRect: const Rect.fromLTWH(40, 40, 82, 82),
+      targetSize: const Size(256, 316),
+      workArea: primary,
+    );
+    expect(topLeft.left, 40);
+    expect(topLeft.top, 40);
+    expect(topLeft.right, lessThanOrEqualTo(primary.right - 8));
+    expect(topLeft.bottom, lessThanOrEqualTo(primary.bottom - 8));
+
+    // 2. 屏幕右下角（贴近右边与任务栏）：应向左上展开，绝不出界
+    final bottomRight = clampFloatingRect(
+      anchorRect: const Rect.fromLTWH(1820, 940, 82, 82),
+      targetSize: const Size(308, 384),
+      workArea: primary,
+    );
+    expect(bottomRight.right, lessThanOrEqualTo(primary.right - 8));
+    expect(bottomRight.bottom, lessThanOrEqualTo(primary.bottom - 8));
+    expect(bottomRight.left, greaterThanOrEqualTo(primary.left + 8));
+    expect(bottomRight.top, greaterThanOrEqualTo(primary.top + 8));
+    // 右边缘应对齐锚点右侧（1902）而不是被推到屏幕外
+    expect(bottomRight.right, closeTo(1902, 0.5));
+    expect(bottomRight.bottom, closeTo(1022, 0.5));
+
+    // 3. 锚点略微超出左/上边界时，自动拉回安全边距内
+    final outTopLeft = clampFloatingRect(
+      anchorRect: const Rect.fromLTWH(-20, -10, 82, 82),
+      targetSize: const Size(256, 316),
+      workArea: primary,
+    );
+    expect(outTopLeft.left, primary.left + 8);
+    expect(outTopLeft.top, primary.top + 8);
+
+    // 4. 多显示器选择：位于副屏上的圆球应匹配副屏工作区
+    final picked = pickWorkAreaForPoint(
+      const Offset(4400, 1300),
+      const [primary, secondary],
+    );
+    expect(picked, secondary);
+
+    final secBottomRight = clampFloatingRect(
+      anchorRect: const Rect.fromLTWH(4380, 1300, 82, 82),
+      targetSize: const Size(308, 384),
+      workArea: picked,
+    );
+    expect(secBottomRight.left, greaterThanOrEqualTo(secondary.left + 8));
+    expect(secBottomRight.right, lessThanOrEqualTo(secondary.right - 8));
+    expect(secBottomRight.bottom, lessThanOrEqualTo(secondary.bottom - 8));
   });
 
   testWidgets('桌面三栏工作台可切换全局隧道总览与全局日志', (tester) async {

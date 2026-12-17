@@ -1,7 +1,7 @@
 name: ssh_tunnal
 description: 基于 SSH 的自动端口转发客户端，支持 Windows / macOS / Linux / Android。
 publish_to: "none"
-version: 2.2.0+27
+version: 2.3.0+28
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -13,6 +13,7 @@ dependencies:
   provider: ^6.1.5
   shared_preferences: ^2.5.5
   path_provider: ^2.1.5
+  screen_retriever: ^0.2.2
   tray_manager: ^0.5.3
   window_manager: ^0.5.2
 

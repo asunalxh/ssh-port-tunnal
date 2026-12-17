@@ -1,93 +1,90 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:ui' as ui;
 
-/// Windows 原生窗口裁剪与 DWM 清理辅助（纯 `dart:ffi`，零额外依赖）。
+/// 悬浮窗展开/缩放时的智能屏幕边界定位算法（纯函数，支持多显示器）。
 ///
-/// 解决两个 Windows 特有问题：
-/// 1. 圆形悬浮窗 / 圆角展开菜单用 `SetWindowRgn` 做像素级物理裁剪，避免透明窗口在
-///    旧显卡/远程桌面下露出方角，同时让圆外区域鼠标穿透到桌面；
-/// 2. 从透明悬浮窗切回主窗口时，用 `ACCENT_DISABLED` 彻底清除 `window_manager`
-///    设置的 `SetWindowCompositionAttribute`，保证最小化 / 最大化 / 关闭按钮完好。
+/// - 当圆形悬浮球贴近屏幕右侧时，自动向左展开（右边缘对齐圆球），避免内容超出右边界；
+/// - 当圆形悬浮球贴近屏幕底部或任务栏时，自动向上展开（底边缘对齐圆球），避免被任务栏遮挡；
+/// - 最终结果严格钳制在当前显示器可用工作区（[workArea]）内并保留 [margin] 安全边距。
+ui.Rect clampFloatingRect({
+  required ui.Rect anchorRect,
+  required ui.Size targetSize,
+  required ui.Rect workArea,
+  double margin = 8,
+}) {
+  final minX = workArea.left + margin;
+  final minY = workArea.top + margin;
+  final maxX = workArea.right - targetSize.width - margin;
+  final maxY = workArea.bottom - targetSize.height - margin;
+
+  // 水平定位：优先从锚点左侧向右展开；若超出右边界则改为右边缘对齐向左展开。
+  double left = anchorRect.left;
+  if (left + targetSize.width > workArea.right - margin) {
+    left = anchorRect.right - targetSize.width;
+  }
+  if (maxX >= minX) {
+    left = left.clamp(minX, maxX).toDouble();
+  } else {
+    left = minX;
+  }
+
+  // 垂直定位：优先从锚点顶部向下展开；若超出底边界则改为底边缘对齐向上展开。
+  double top = anchorRect.top;
+  if (top + targetSize.height > workArea.bottom - margin) {
+    top = anchorRect.bottom - targetSize.height;
+  }
+  if (maxY >= minY) {
+    top = top.clamp(minY, maxY).toDouble();
+  } else {
+    top = minY;
+  }
+
+  return ui.Rect.fromLTWH(left, top, targetSize.width, targetSize.height);
+}
+
+/// 从所有显示器的可用工作区中挑选包含 [point]（或距离最近）的那一块。
+ui.Rect pickWorkAreaForPoint(ui.Offset point, List<ui.Rect> workAreas) {
+  if (workAreas.isEmpty) {
+    return const ui.Rect.fromLTWH(0, 0, 1920, 1040);
+  }
+  for (final area in workAreas) {
+    if (area.contains(point)) return area;
+  }
+  // 都不包含时选中心距离最近的屏幕（例如拔掉副屏后的兜底）。
+  ui.Rect best = workAreas.first;
+  var bestDist = double.infinity;
+  for (final area in workAreas) {
+    final dx = point.dx - area.center.dx;
+    final dy = point.dy - area.center.dy;
+    final d = dx * dx + dy * dy;
+    if (d < bestDist) {
+      bestDist = d;
+      best = area;
+    }
+  }
+  return best;
+}
+
+/// Windows 原生 DWM 状态清理辅助（纯 `dart:ffi`，零额外依赖）。
+///
+/// 说明：圆形与圆角悬浮窗直接使用 DWM 透明通道 + Flutter 自身抗锯齿绘制，
+/// 不再使用 GDI `SetWindowRgn` 粗暴裁剪（避免缩小/高 DPI 缩放时出现缺角与锯齿）；
+/// 仅在从透明悬浮窗切回普通主窗口时调用 [clear] 关闭 `ACCENT_ENABLE_TRANSPARENTGRADIENT`，
+/// 确保主窗口的最小化 / 最大化 / 关闭按钮完好显示。
 class NativeWindowShape {
   NativeWindowShape._();
 
   static DynamicLibrary? _user32;
-  static DynamicLibrary? _gdi32;
   static DynamicLibrary? _kernel32;
 
   static void _ensureLoaded() {
     if (!Platform.isWindows) return;
     _user32 ??= DynamicLibrary.open('user32.dll');
-    _gdi32 ??= DynamicLibrary.open('gdi32.dll');
     _kernel32 ??= DynamicLibrary.open('kernel32.dll');
   }
 
-  /// 将 Windows 窗口裁剪为正圆形（直接读取物理像素尺寸，自动适配任意 DPI 缩放）。
-  static void applyCircle(int hwnd) {
-    if (!Platform.isWindows || hwnd == 0) return;
-    try {
-      _ensureLoaded();
-      final rect = _alloc(sizeOf<_WinRect>()).cast<_WinRect>();
-      try {
-        final getWindowRect = _user32!.lookupFunction<
-            Int32 Function(IntPtr, Pointer<_WinRect>),
-            int Function(int, Pointer<_WinRect>)>('GetWindowRect');
-        if (getWindowRect(hwnd, rect) == 0) return;
-        final w = rect.ref.right - rect.ref.left;
-        final h = rect.ref.bottom - rect.ref.top;
-        if (w <= 0 || h <= 0) return;
-
-        final createEllipticRgn = _gdi32!.lookupFunction<
-            IntPtr Function(Int32, Int32, Int32, Int32),
-            int Function(int, int, int, int)>('CreateEllipticRgn');
-        final setWindowRgn = _user32!.lookupFunction<
-            Int32 Function(IntPtr, IntPtr, Int32),
-            int Function(int, int, int)>('SetWindowRgn');
-
-        final rgn = createEllipticRgn(0, 0, w + 1, h + 1);
-        if (rgn != 0) {
-          // SetWindowRgn 成功后由系统接管 rgn 生命周期，不可手动 DeleteObject。
-          setWindowRgn(hwnd, rgn, 1);
-        }
-      } finally {
-        _free(rect.cast<Void>());
-      }
-    } catch (_) {}
-  }
-
-  /// 将 Windows 窗口裁剪为圆角矩形（用于悬浮窗展开菜单与快捷面板）。
-  static void applyRoundedRect(int hwnd, {int radiusPx = 20}) {
-    if (!Platform.isWindows || hwnd == 0) return;
-    try {
-      _ensureLoaded();
-      final rect = _alloc(sizeOf<_WinRect>()).cast<_WinRect>();
-      try {
-        final getWindowRect = _user32!.lookupFunction<
-            Int32 Function(IntPtr, Pointer<_WinRect>),
-            int Function(int, Pointer<_WinRect>)>('GetWindowRect');
-        if (getWindowRect(hwnd, rect) == 0) return;
-        final w = rect.ref.right - rect.ref.left;
-        final h = rect.ref.bottom - rect.ref.top;
-        if (w <= 0 || h <= 0) return;
-
-        final createRoundRectRgn = _gdi32!.lookupFunction<
-            IntPtr Function(Int32, Int32, Int32, Int32, Int32, Int32),
-            int Function(int, int, int, int, int, int)>('CreateRoundRectRgn');
-        final setWindowRgn = _user32!.lookupFunction<
-            Int32 Function(IntPtr, IntPtr, Int32),
-            int Function(int, int, int)>('SetWindowRgn');
-
-        final rgn = createRoundRectRgn(0, 0, w + 1, h + 1, radiusPx, radiusPx);
-        if (rgn != 0) {
-          setWindowRgn(hwnd, rgn, 1);
-        }
-      } finally {
-        _free(rect.cast<Void>());
-      }
-    } catch (_) {}
-  }
-
-  /// 恢复标准矩形窗口并关闭 DWM Accent，确保恢复主界面后标题栏按钮完整显示。
+  /// 清除残留窗口区域与 DWM Accent，恢复标准 Windows 标题栏。
   static void clear(int hwnd) {
     if (!Platform.isWindows || hwnd == 0) return;
     try {
@@ -143,17 +140,6 @@ class NativeWindowShape {
         Pointer<Void> Function(Pointer<Void>)>('LocalFree');
     localFree(ptr);
   }
-}
-
-final class _WinRect extends Struct {
-  @Int32()
-  external int left;
-  @Int32()
-  external int top;
-  @Int32()
-  external int right;
-  @Int32()
-  external int bottom;
 }
 
 final class _AccentPolicy extends Struct {

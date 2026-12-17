@@ -33,14 +33,14 @@ const List<({double scale, String label})> kFloatingScalePresets =
   (scale: 1.3, label: '130%'),
 ];
 
-/// 悬浮窗 100% 基准逻辑尺寸：
-/// - 圆形悬浮球：76 × 76
-/// - 展开菜单：248 × 308
-/// - 完整面板：300 × 376
-const Size kFloatingOrbSize = Size(76, 76);
+/// 悬浮窗 100% 基准逻辑尺寸（四周预留安全透明边距，彻底避免任意 DPI / 缩放下缺角）：
+/// - 圆形悬浮球：82 × 82（内含 74px 正圆球体 + 4px 抗锯齿安全边距）
+/// - 展开菜单：256 × 316
+/// - 完整面板：308 × 384
+const Size kFloatingOrbSize = Size(82, 82);
 const Size kFloatingCompactSize = kFloatingOrbSize;
-const Size kFloatingMenuSize = Size(248, 308);
-const Size kFloatingExpandedSize = Size(300, 376);
+const Size kFloatingMenuSize = Size(256, 316);
+const Size kFloatingExpandedSize = Size(308, 384);
 
 /// 根据悬浮窗形态与缩放比例计算实际窗口尺寸。
 Size floatingWindowSizeFor(FloatingPanelMode mode, double scale) {
@@ -70,10 +70,9 @@ String formatOrbSpeed(int bytesPerSec) {
 }
 
 /// 圆形桌面悬浮窗 HUD：
-/// - 收缩态：精致圆形悬浮球，内嵌实时上下行速度、活动速度环与状态光点；
-///   支持任意拖拽、单击/右键展开菜单、双击返回主界面；
-/// - 展开菜单态：展示缩放比例（85%/100%/115%/130%）、全量启停/重扫、展开节点面板与返回主界面；
-/// - 完整面板态：直接在悬浮窗内管理节点与复制/浏览器打开活动端口。
+/// - 采用 `BoxFit.contain` 居中正比例渲染 + 透明安全边距，绝不因 Windows 最小宽度或
+///   小数 DPI 缩放产生拉伸与缺角；
+/// - 全部交互元素（圆形球、缩放档位、菜单行、图标按钮、端口行）均具备即时 hover 与点击反馈。
 class FloatingOverlayView extends StatefulWidget {
   const FloatingOverlayView({
     super.key,
@@ -96,10 +95,15 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
   FloatingPanelMode _mode = FloatingPanelMode.compact;
   int _tab = 0; // 0 = 节点, 1 = 活动端口
   bool _orbHovered = false;
+  bool _orbPressed = false;
 
   void _setMode(FloatingPanelMode next) {
     if (_mode == next) return;
-    setState(() => _mode = next);
+    setState(() {
+      _mode = next;
+      _orbHovered = false;
+      _orbPressed = false;
+    });
     widget.onModeChanged(next);
   }
 
@@ -144,31 +148,37 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: FittedBox(
-        fit: BoxFit.fill,
-        alignment: Alignment.topLeft,
-        child: SizedBox(
-          width: baseSize.width,
-          height: baseSize.height,
-          child: _mode == FloatingPanelMode.compact
-              ? _buildOrb(
-                  context,
-                  controller,
-                  statusColor: statusColor,
-                  anyOnline: anyOnline,
-                  anyBusy: anyBusy,
-                  online: online,
-                  total: total,
-                )
-              : _buildCardShell(
-                  context,
-                  controller,
-                  statusColor: statusColor,
-                  anyOnline: anyOnline,
-                  anyBusy: anyBusy,
-                  online: online,
-                  total: total,
-                ),
+      body: SizedBox.expand(
+        // 使用 BoxFit.contain 保持严格正比例，彻底杜绝 Windows 最小窗口宽度导致的拉伸或裁剪缺角。
+        child: FittedBox(
+          fit: BoxFit.contain,
+          alignment: Alignment.center,
+          child: SizedBox(
+            width: baseSize.width,
+            height: baseSize.height,
+            child: Padding(
+              padding: const EdgeInsets.all(3),
+              child: _mode == FloatingPanelMode.compact
+                  ? _buildOrb(
+                      context,
+                      controller,
+                      statusColor: statusColor,
+                      anyOnline: anyOnline,
+                      anyBusy: anyBusy,
+                      online: online,
+                      total: total,
+                    )
+                  : _buildCardShell(
+                      context,
+                      controller,
+                      statusColor: statusColor,
+                      anyOnline: anyOnline,
+                      anyBusy: anyBusy,
+                      online: online,
+                      total: total,
+                    ),
+            ),
+          ),
         ),
       ),
     );
@@ -189,138 +199,164 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _orbHovered = true),
-      onExit: (_) => setState(() => _orbHovered = false),
+      onExit: (_) => setState(() {
+        _orbHovered = false;
+        _orbPressed = false;
+      }),
       child: Tooltip(
         message: '单击/右键展开菜单 · 拖拽移动',
         waitDuration: const Duration(milliseconds: 700),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onPanStart: (_) => _startWindowDrag(),
-          onTap: _toggleMenu,
-          onSecondaryTapDown: (_) => _toggleMenu(),
-          child: ValueListenableBuilder<int>(
-            valueListenable: controller.globalTraffic,
-            builder: (context, _, __) {
-              final up = controller.totalBytesUpPerSec;
-              final down = controller.totalBytesDownPerSec;
-              final totalSpeed = up + down;
-              // 根据当前吞吐对数映射到 [0.18, 1.0] 速度环弧度，视觉灵动不刺眼
-              final activityRatio = !anyOnline
-                  ? 0.0
-                  : totalSpeed <= 0
-                      ? 0.22
-                      : (0.25 + (math.log(totalSpeed + 1) / math.log(50 * 1024 * 1024)) * 0.75)
-                          .clamp(0.25, 1.0);
-
-              return RepaintBoundary(
-                child: CustomPaint(
-                  painter: _OrbRingPainter(
-                    isDark: p.isDark,
-                    surfaceColor: p.surface,
-                    surfaceHigh: p.surfaceHigh,
-                    ringColor: statusColor,
-                    brandColor: p.brand,
-                    accentColor: p.accent,
-                    outlineColor: _orbHovered ? p.brand : p.outlineStrong,
-                    active: anyOnline || anyBusy,
-                    hovered: _orbHovered,
-                    activityRatio: activityRatio,
-                  ),
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(7),
-                      child: anyOnline
-                          ? Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                // 顶部状态点 + 活动隧道数
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Container(
-                                      width: 5.5,
-                                      height: 5.5,
-                                      decoration: BoxDecoration(
-                                        color: statusColor,
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      '${controller.activeTunnelCount}口',
-                                      style: AppTheme.monoStyle(
-                                        fontSize: 8.5,
-                                        weight: AppWeight.bold,
-                                        color: p.success,
-                                        height: 1.0,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 3),
-                                // 主下行速度
-                                Text(
-                                  '↓${formatOrbSpeed(down)}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.clip,
-                                  style: AppTheme.monoStyle(
-                                    fontSize: 11.5,
-                                    weight: AppWeight.bold,
-                                    color: down > 0 ? p.accent : p.text,
-                                    height: 1.05,
-                                  ),
-                                ),
-                                const SizedBox(height: 1.5),
-                                // 次上行速度
-                                Text(
-                                  '↑${formatOrbSpeed(up)}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.clip,
-                                  style: AppTheme.monoStyle(
-                                    fontSize: 9.5,
-                                    color: up > 0 ? p.brand : p.textDim,
-                                    height: 1.05,
-                                  ),
-                                ),
-                              ],
-                            )
-                          : Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  anyBusy
-                                      ? Icons.sync_rounded
-                                      : Icons.hub_rounded,
-                                  size: 18,
-                                  color: anyBusy ? p.warning : p.brand,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  anyBusy ? '连接中' : '0 B/s',
-                                  style: AppTheme.monoStyle(
-                                    fontSize: 9.5,
-                                    weight: AppWeight.bold,
-                                    color: anyBusy ? p.warning : p.text,
-                                    height: 1.05,
-                                  ),
-                                ),
-                                const SizedBox(height: 1),
-                                Text(
-                                  total == 0 ? '未配置' : '0/$total',
-                                  style: AppTheme.monoStyle(
-                                    fontSize: 8.5,
-                                    color: p.textDim,
-                                    height: 1.05,
-                                  ),
-                                ),
-                              ],
-                            ),
-                    ),
-                  ),
-                ),
-              );
+        child: AnimatedScale(
+          scale: _orbPressed ? 0.93 : 1.0,
+          duration: const Duration(milliseconds: 80),
+          curve: Curves.easeOut,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) {
+              if (_orbPressed) setState(() => _orbPressed = false);
+              _startWindowDrag();
             },
+            onSecondaryTapDown: (_) => _toggleMenu(),
+            child: Material(
+              color: Colors.transparent,
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _toggleMenu,
+                onHighlightChanged: (v) {
+                  if (_orbPressed != v) setState(() => _orbPressed = v);
+                },
+                hoverColor: p.brand.withValues(alpha: p.isDark ? 0.14 : 0.08),
+                highlightColor:
+                    p.brand.withValues(alpha: p.isDark ? 0.22 : 0.14),
+                splashColor: p.accent.withValues(alpha: 0.28),
+                child: ValueListenableBuilder<int>(
+                  valueListenable: controller.globalTraffic,
+                  builder: (context, _, __) {
+                    final up = controller.totalBytesUpPerSec;
+                    final down = controller.totalBytesDownPerSec;
+                    final totalSpeed = up + down;
+                    final activityRatio = !anyOnline
+                        ? 0.0
+                        : totalSpeed <= 0
+                            ? 0.22
+                            : (0.25 +
+                                    (math.log(totalSpeed + 1) /
+                                            math.log(50 * 1024 * 1024)) *
+                                        0.75)
+                                .clamp(0.25, 1.0);
+
+                    return RepaintBoundary(
+                      child: CustomPaint(
+                        painter: _OrbRingPainter(
+                          isDark: p.isDark,
+                          surfaceColor: p.surface,
+                          surfaceHigh: p.surfaceHigh,
+                          ringColor: statusColor,
+                          brandColor: p.brand,
+                          accentColor: p.accent,
+                          outlineColor: _orbHovered ? p.brand : p.outlineStrong,
+                          active: anyOnline || anyBusy,
+                          hovered: _orbHovered,
+                          activityRatio: activityRatio,
+                        ),
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: anyOnline
+                                ? Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Container(
+                                            width: 5.5,
+                                            height: 5.5,
+                                            decoration: BoxDecoration(
+                                              color: statusColor,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 3),
+                                          Text(
+                                            '${controller.activeTunnelCount}口',
+                                            style: AppTheme.monoStyle(
+                                              fontSize: 8.5,
+                                              weight: AppWeight.bold,
+                                              color: p.success,
+                                              height: 1.0,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        '↓${formatOrbSpeed(down)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.clip,
+                                        style: AppTheme.monoStyle(
+                                          fontSize: 11.5,
+                                          weight: AppWeight.bold,
+                                          color: down > 0 ? p.accent : p.text,
+                                          height: 1.05,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 1.5),
+                                      Text(
+                                        '↑${formatOrbSpeed(up)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.clip,
+                                        style: AppTheme.monoStyle(
+                                          fontSize: 9.5,
+                                          color: up > 0 ? p.brand : p.textDim,
+                                          height: 1.05,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        anyBusy
+                                            ? Icons.sync_rounded
+                                            : Icons.hub_rounded,
+                                        size: 18,
+                                        color: anyBusy ? p.warning : p.brand,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        anyBusy ? '连接中' : '0 B/s',
+                                        style: AppTheme.monoStyle(
+                                          fontSize: 9.5,
+                                          weight: AppWeight.bold,
+                                          color: anyBusy ? p.warning : p.text,
+                                          height: 1.05,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 1),
+                                      Text(
+                                        total == 0 ? '未配置' : '0/$total',
+                                        style: AppTheme.monoStyle(
+                                          fontSize: 8.5,
+                                          color: p.textDim,
+                                          height: 1.05,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -348,28 +384,15 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
           _setMode(FloatingPanelMode.compact);
         }
       },
-      child: Container(
-        decoration: BoxDecoration(
-          color: p.surface,
+      child: Material(
+        color: p.surface,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(
+          side: BorderSide(
             color: anyOnline
                 ? p.brand.withValues(alpha: p.isDark ? 0.55 : 0.42)
                 : p.outlineStrong,
             width: 1.2,
-          ),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: anyOnline
-                ? [
-                    p.surface,
-                    Color.alphaBlend(
-                      p.brand.withValues(alpha: p.isDark ? 0.10 : 0.04),
-                      p.surface,
-                    ),
-                  ]
-                : [p.surface, p.surface],
           ),
         ),
         clipBehavior: Clip.antiAlias,
@@ -412,33 +435,31 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
         padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Row(
           children: [
-            // 迷你圆球徽章（点击立即收起回圆形悬浮球）
+            // 迷你圆球徽章（带清晰 hover 与点击反馈，点击一键收起回圆形悬浮球）
             Tooltip(
               message: '收起为圆形悬浮球',
-              child: InkWell(
-                onTap: () => _setMode(FloatingPanelMode.compact),
-                customBorder: const CircleBorder(),
-                child: Container(
-                  width: 30,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: anyOnline
-                          ? [p.brand, p.accent]
-                          : [p.surfaceHigh, p.surfaceHigh],
-                    ),
-                    border: Border.all(
-                      color: anyOnline ? p.success : p.outlineStrong,
-                      width: 1.2,
-                    ),
+              child: Material(
+                color: anyOnline ? p.brand : p.surfaceHigh,
+                shape: CircleBorder(
+                  side: BorderSide(
+                    color: anyOnline ? p.success : p.outlineStrong,
+                    width: 1.2,
                   ),
-                  child: Icon(
-                    Icons.hub_rounded,
-                    size: 15,
-                    color: anyOnline ? Colors.white : p.textDim,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => _setMode(FloatingPanelMode.compact),
+                  mouseCursor: SystemMouseCursors.click,
+                  hoverColor: Colors.white.withValues(alpha: 0.18),
+                  splashColor: Colors.white.withValues(alpha: 0.30),
+                  child: SizedBox(
+                    width: 30,
+                    height: 30,
+                    child: Icon(
+                      Icons.hub_rounded,
+                      size: 15,
+                      color: anyOnline ? Colors.white : p.textDim,
+                    ),
                   ),
                 ),
               ),
@@ -517,22 +538,25 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
               ),
             ),
             if (_mode == FloatingPanelMode.expanded)
-              _miniBtn(
-                context,
+              TactileIconButton(
                 icon: Icons.tune_rounded,
                 tooltip: '缩放与快捷菜单',
+                size: 26,
+                iconSize: 15,
                 onTap: () => _setMode(FloatingPanelMode.menu),
               ),
-            _miniBtn(
-              context,
+            TactileIconButton(
               icon: Icons.open_in_full_rounded,
               tooltip: '返回主界面',
+              size: 26,
+              iconSize: 15,
               onTap: widget.onRestoreMain,
             ),
-            _miniBtn(
-              context,
+            TactileIconButton(
               icon: Icons.close_rounded,
               tooltip: '收起为圆形悬浮球',
+              size: 26,
+              iconSize: 15,
               onTap: () => _setMode(FloatingPanelMode.compact),
             ),
           ],
@@ -541,7 +565,7 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
     );
   }
 
-  /// 展开菜单主体：缩放比例选择 + 常用快捷操作。
+  /// 展开菜单主体：缩放比例选择 + 常用快捷操作（全部带 hover & ripple）。
   Widget _buildQuickMenuBody(BuildContext context, AppController controller) {
     final p = context.palette;
     final currentScale = controller.floatingScale;
@@ -668,19 +692,15 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
     required VoidCallback onTap,
   }) {
     final p = context.palette;
-    return InkWell(
+    return TactileSurface(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(vertical: 5),
-        decoration: BoxDecoration(
-          color: selected
-              ? p.brand.withValues(alpha: p.isDark ? 0.28 : 0.16)
-              : p.surfaceHigh,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: selected ? p.brand : p.outline),
-        ),
+      radius: 8,
+      color: selected
+          ? p.brand.withValues(alpha: p.isDark ? 0.28 : 0.16)
+          : p.surfaceHigh,
+      borderColor: selected ? p.brand : p.outline,
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Center(
         child: Text(
           label,
           style: AppTheme.monoStyle(
@@ -705,25 +725,25 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
     final fg = !enabled
         ? p.textDim.withValues(alpha: 0.4)
         : (color ?? p.text);
-    return InkWell(
+    return TactileSurface(
       onTap: enabled ? onTap : null,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        child: Row(
-          children: [
-            Icon(icon, size: 15, color: fg),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.5, color: fg),
-              ),
+      radius: 8,
+      hoverColor: (color ?? p.brand).withValues(alpha: p.isDark ? 0.16 : 0.10),
+      splashColor: (color ?? p.brand).withValues(alpha: p.isDark ? 0.26 : 0.18),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: fg),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, color: fg),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -751,13 +771,18 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
                 onTap: () => setState(() => _tab = 1),
               ),
               const Spacer(),
-              _miniBtn(
-                context,
+              TactileIconButton(
                 icon: controller.anyActive
                     ? Icons.power_settings_new_rounded
                     : Icons.bolt_rounded,
                 tooltip: controller.anyActive ? '全部断开' : '全部连接',
+                size: 26,
+                iconSize: 15,
                 color: controller.anyActive ? p.danger : p.brand,
+                backgroundColor:
+                    (controller.anyActive ? p.danger : p.brand).withValues(
+                  alpha: 0.12,
+                ),
                 onTap: controller.sessions.isEmpty
                     ? null
                     : () {
@@ -802,20 +827,27 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
         return GestureDetector(
           onSecondaryTapDown: (d) =>
               _showNodeQuickMenu(context, d.globalPosition, session),
-          child: Container(
+          child: TactileSurface(
+            color: p.surfaceHigh,
+            borderColor: session.isOnline
+                ? p.success.withValues(alpha: 0.34)
+                : p.outline,
+            radius: 11,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: p.surfaceHigh,
-              borderRadius: BorderRadius.circular(11),
-              border: Border.all(
-                color: session.isOnline
-                    ? p.success.withValues(alpha: 0.34)
-                    : p.outline,
-              ),
-            ),
+            onTap: () {
+              if (active) {
+                session.disconnect();
+              } else {
+                session.connect();
+              }
+            },
             child: Row(
               children: [
-                StatusDot(color: color, size: 7.5, pulsing: active),
+                StatusDot(
+                  color: color,
+                  size: 7.5,
+                  pulsing: session.isBusy || session.state == LinkState.retrying,
+                ),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Column(
@@ -926,59 +958,55 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
                 ),
               ],
             ),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(11),
+            child: TactileSurface(
+              color: p.surfaceHigh,
+              borderColor: p.outline,
+              radius: 11,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               onTap: () => copyTextWithFeedback(context, addr),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                decoration: BoxDecoration(
-                  color: p.surfaceHigh,
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: p.outline),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      inferServiceIcon(t.remotePort, t.process),
-                      size: 14.5,
-                      color: p.success,
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '$title · ${s.profile.name}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: AppWeight.bold,
-                              color: p.text,
-                            ),
+              child: Row(
+                children: [
+                  Icon(
+                    inferServiceIcon(t.remotePort, t.process),
+                    size: 14.5,
+                    color: p.success,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '$title · ${s.profile.name}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: AppWeight.bold,
+                            color: p.text,
                           ),
-                          Text(
-                            addr,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTheme.monoStyle(
-                              fontSize: 10.5,
-                              color: p.accent,
-                            ),
+                        ),
+                        Text(
+                          addr,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTheme.monoStyle(
+                            fontSize: 10.5,
+                            color: p.accent,
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                    _miniBtn(
-                      context,
-                      icon: Icons.open_in_new_rounded,
-                      tooltip: '浏览器打开',
-                      color: p.accent,
-                      onTap: () => openUrlInBrowser(context, url),
-                    ),
-                  ],
-                ),
+                  ),
+                  TactileIconButton(
+                    icon: Icons.open_in_new_rounded,
+                    tooltip: '浏览器打开',
+                    size: 26,
+                    iconSize: 15,
+                    color: p.accent,
+                    onTap: () => openUrlInBrowser(context, url),
+                  ),
+                ],
               ),
             ),
           );
@@ -994,53 +1022,20 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
     required VoidCallback onTap,
   }) {
     final p = context.palette;
-    return InkWell(
+    return TactileSurface(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-        decoration: BoxDecoration(
-          color: selected
-              ? p.brand.withValues(alpha: p.isDark ? 0.24 : 0.14)
-              : p.surfaceHigh,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: selected ? p.brand : p.outline),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: selected ? AppWeight.bold : AppWeight.regular,
-            color: selected ? p.brand : p.textDim,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _miniBtn(
-    BuildContext context, {
-    required IconData icon,
-    required String tooltip,
-    required VoidCallback? onTap,
-    Color? color,
-  }) {
-    final p = context.palette;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(7),
-        onTap: onTap,
-        child: SizedBox(
-          width: 24,
-          height: 24,
-          child: Icon(
-            icon,
-            size: 15,
-            color: onTap == null
-                ? p.textDim.withValues(alpha: 0.35)
-                : (color ?? p.textDim),
-          ),
+      radius: 8,
+      color: selected
+          ? p.brand.withValues(alpha: p.isDark ? 0.24 : 0.14)
+          : p.surfaceHigh,
+      borderColor: selected ? p.brand : p.outline,
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: selected ? AppWeight.bold : AppWeight.regular,
+          color: selected ? p.brand : p.textDim,
         ),
       ),
     );
@@ -1165,7 +1160,7 @@ class _OrbRingPainter extends CustomPainter {
       colors: isDark
           ? [
               Color.alphaBlend(
-                (active ? brandColor : outlineColor).withValues(alpha: 0.22),
+                (active ? brandColor : outlineColor).withValues(alpha: 0.24),
                 surfaceHigh,
               ),
               surfaceColor,
@@ -1186,8 +1181,8 @@ class _OrbRingPainter extends CustomPainter {
       radius - 1.2,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2
-        ..color = outlineColor.withValues(alpha: hovered ? 0.85 : 0.48),
+        ..strokeWidth = hovered ? 2.6 : 2.0
+        ..color = outlineColor.withValues(alpha: hovered ? 0.90 : 0.50),
     );
 
     // 3. 在线时的动态梯度速率光环
@@ -1210,7 +1205,7 @@ class _OrbRingPainter extends CustomPainter {
       );
     }
 
-    // 4. 顶部微弱玻璃高光弧
+    // 4. 顶部柔和玻璃高光弧
     canvas.drawArc(
       Rect.fromCircle(center: center, radius: radius - 4),
       -math.pi * 0.82,

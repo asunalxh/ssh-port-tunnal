@@ -239,9 +239,31 @@ class AppTheme {
 
     return base.copyWith(
       scaffoldBackgroundColor: p.bg,
-      splashFactory: InkSparkle.splashFactory,
+      // InkRipple 相比 InkSparkle 无需片元噪声着色器，点击反馈更清脆且消除首帧/集成显卡卡顿。
+      splashFactory: InkRipple.splashFactory,
+      hoverColor: p.brand.withValues(alpha: p.isDark ? 0.12 : 0.08),
+      highlightColor: p.brand.withValues(alpha: p.isDark ? 0.18 : 0.12),
+      splashColor: p.brand.withValues(alpha: p.isDark ? 0.24 : 0.16),
       textTheme: textTheme,
       extensions: <ThemeExtension<dynamic>>[p],
+      iconButtonTheme: IconButtonThemeData(
+        style: ButtonStyle(
+          mouseCursor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.disabled)
+                ? SystemMouseCursors.basic
+                : SystemMouseCursors.click,
+          ),
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) {
+              return p.brand.withValues(alpha: p.isDark ? 0.24 : 0.16);
+            }
+            if (states.contains(WidgetState.hovered)) {
+              return p.text.withValues(alpha: p.isDark ? 0.10 : 0.07);
+            }
+            return null;
+          }),
+        ),
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
@@ -353,6 +375,16 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(13),
           ),
+        ).copyWith(
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) {
+              return Colors.white.withValues(alpha: 0.22);
+            }
+            if (states.contains(WidgetState.hovered)) {
+              return Colors.white.withValues(alpha: 0.12);
+            }
+            return null;
+          }),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -364,6 +396,16 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
+        ).copyWith(
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) {
+              return p.brand.withValues(alpha: p.isDark ? 0.20 : 0.14);
+            }
+            if (states.contains(WidgetState.hovered)) {
+              return p.brand.withValues(alpha: p.isDark ? 0.10 : 0.07);
+            }
+            return null;
+          }),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
@@ -373,6 +415,16 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(10),
           ),
+        ).copyWith(
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) {
+              return p.brand.withValues(alpha: p.isDark ? 0.22 : 0.16);
+            }
+            if (states.contains(WidgetState.hovered)) {
+              return p.brand.withValues(alpha: p.isDark ? 0.12 : 0.08);
+            }
+            return null;
+          }),
         ),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(

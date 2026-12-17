@@ -752,24 +752,22 @@ class _ProfileSheetState extends State<ProfileSheet> {
 
   Widget _advancedToggle(BuildContext context) {
     final p = context.palette;
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
+    return TactileSurface(
+      radius: 10,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
       onTap: () => setState(() => _advanced = !_advanced),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(
-          children: [
-            Icon(Icons.tune_rounded, size: 18, color: p.textDim),
-            const SizedBox(width: 10),
-            Text('高级设置', style: TextStyle(color: p.textDim)),
-            const Spacer(),
-            AnimatedRotation(
-              turns: _advanced ? 0.5 : 0,
-              duration: const Duration(milliseconds: 220),
-              child: Icon(Icons.expand_more_rounded, color: p.textDim),
-            ),
-          ],
-        ),
+      child: Row(
+        children: [
+          Icon(Icons.tune_rounded, size: 18, color: p.textDim),
+          const SizedBox(width: 10),
+          Text('高级设置', style: TextStyle(color: p.textDim)),
+          const Spacer(),
+          AnimatedRotation(
+            turns: _advanced ? 0.5 : 0,
+            duration: const Duration(milliseconds: 200),
+            child: Icon(Icons.expand_more_rounded, color: p.textDim),
+          ),
+        ],
       ),
     );
   }

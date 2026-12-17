@@ -1,17 +1,197 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../core/net_info.dart';
 import '../core/ssh_session.dart';
 import '../theme.dart';
 
-/// 带呼吸光环的状态圆点。
+/// 通用高反馈交互容器：底层用 [Material] 绘制背景与圆角描边，
+/// 上层用 [InkWell] 提供即时的 hover 高亮与点击波纹，绝不会被不透明 Container 遮挡。
+class TactileSurface extends StatelessWidget {
+  const TactileSurface({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onDoubleTap,
+    this.onLongPress,
+    this.color,
+    this.borderColor,
+    this.borderWidth = 1,
+    this.radius = 12,
+    this.padding,
+    this.hoverColor,
+    this.splashColor,
+    this.shape,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onDoubleTap;
+  final VoidCallback? onLongPress;
+  final Color? color;
+  final Color? borderColor;
+  final double borderWidth;
+  final double radius;
+  final EdgeInsetsGeometry? padding;
+  final Color? hoverColor;
+  final Color? splashColor;
+  final ShapeBorder? shape;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final interactive =
+        onTap != null || onDoubleTap != null || onLongPress != null;
+    final resolvedShape = shape ??
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: borderColor != null
+              ? BorderSide(color: borderColor!, width: borderWidth)
+              : BorderSide.none,
+        );
+
+    final inner = padding != null ? Padding(padding: padding!, child: child) : child;
+
+    return Material(
+      color: color ?? Colors.transparent,
+      shape: resolvedShape,
+      clipBehavior: Clip.antiAlias,
+      child: interactive
+          ? InkWell(
+              onTap: onTap,
+              onDoubleTap: onDoubleTap,
+              onLongPress: onLongPress,
+              mouseCursor: SystemMouseCursors.click,
+              hoverColor:
+                  hoverColor ?? p.brand.withValues(alpha: p.isDark ? 0.14 : 0.08),
+              highlightColor:
+                  p.brand.withValues(alpha: p.isDark ? 0.20 : 0.12),
+              splashColor:
+                  splashColor ?? p.brand.withValues(alpha: p.isDark ? 0.26 : 0.18),
+              child: inner,
+            )
+          : inner,
+    );
+  }
+}
+
+/// 带清晰 hover 底色与点击波纹的轻量图标按钮（适用于工具栏、悬浮窗与卡片快捷操作）。
+class TactileIconButton extends StatelessWidget {
+  const TactileIconButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.size = 28,
+    this.iconSize = 16,
+    this.radius = 8,
+    this.color,
+    this.backgroundColor,
+    this.borderColor,
+    this.spinning = false,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+  final double size;
+  final double iconSize;
+  final double radius;
+  final Color? color;
+  final Color? backgroundColor;
+  final Color? borderColor;
+  final bool spinning;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final enabled = onTap != null;
+    final fg = !enabled
+        ? p.textDim.withValues(alpha: 0.35)
+        : (color ?? p.textDim);
+
+    final iconWidget = spinning
+        ? _SpinningIcon(icon: icon, size: iconSize, color: fg)
+        : Icon(icon, size: iconSize, color: fg);
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: backgroundColor ?? Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: borderColor != null
+              ? BorderSide(color: borderColor!)
+              : BorderSide.none,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          mouseCursor:
+              enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          hoverColor: (color ?? p.text).withValues(alpha: p.isDark ? 0.14 : 0.09),
+          highlightColor:
+              (color ?? p.brand).withValues(alpha: p.isDark ? 0.22 : 0.14),
+          splashColor:
+              (color ?? p.brand).withValues(alpha: p.isDark ? 0.28 : 0.18),
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Center(child: iconWidget),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SpinningIcon extends StatefulWidget {
+  const _SpinningIcon({
+    required this.icon,
+    required this.size,
+    required this.color,
+  });
+
+  final IconData icon;
+  final double size;
+  final Color color;
+
+  @override
+  State<_SpinningIcon> createState() => _SpinningIconState();
+}
+
+class _SpinningIconState extends State<_SpinningIcon>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: RotationTransition(
+        turns: _ctrl,
+        child: Icon(widget.icon, size: widget.size, color: widget.color),
+      ),
+    );
+  }
+}
+
+/// 状态圆点。
+///
+/// 性能优化：仅在过渡态（连接中 / 扫描中 / 重试中）启用脉冲呼吸动画；
+/// 稳定在线时采用静态双层光晕圆点，零后台 Ticker、零空闲 GPU 重绘。
 class StatusDot extends StatefulWidget {
   const StatusDot({
     super.key,
     required this.color,
-    this.pulsing = true,
+    this.pulsing = false,
     this.size = 11,
   });
 
@@ -25,47 +205,68 @@ class StatusDot extends StatefulWidget {
 
 class _StatusDotState extends State<StatusDot>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1800),
-  );
+  AnimationController? _controller;
+
+  void _syncAnimation() {
+    if (widget.pulsing) {
+      _controller ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1600),
+      );
+      if (!_controller!.isAnimating) _controller!.repeat();
+    } else if (_controller != null) {
+      _controller!.stop();
+      _controller!.value = 0;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    if (widget.pulsing) _controller.repeat();
+    _syncAnimation();
   }
 
   @override
   void didUpdateWidget(StatusDot oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.pulsing && !_controller.isAnimating) {
-      _controller.repeat();
-    } else if (!widget.pulsing && _controller.isAnimating) {
-      _controller.stop();
-      _controller.value = 0;
+    if (oldWidget.pulsing != widget.pulsing) {
+      _syncAnimation();
     }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final size = widget.size * 2.4;
+    final size = widget.size * 2.2;
+    final ctrl = _controller;
+    if (!widget.pulsing || ctrl == null) {
+      return SizedBox(
+        width: size,
+        height: size,
+        child: CustomPaint(
+          painter: _DotPainter(
+            color: widget.color,
+            progress: 0,
+            coreSize: widget.size,
+          ),
+        ),
+      );
+    }
     return SizedBox(
       width: size,
       height: size,
       child: RepaintBoundary(
         child: AnimatedBuilder(
-          animation: _controller,
+          animation: ctrl,
           builder: (context, _) => CustomPaint(
             painter: _DotPainter(
               color: widget.color,
-              progress: widget.pulsing ? _controller.value : 0,
+              progress: ctrl.value,
               coreSize: widget.size,
             ),
           ),
@@ -92,26 +293,25 @@ class _DotPainter extends CustomPainter {
     if (progress > 0) {
       final ring = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
+        ..strokeWidth = 1.6
         ..color = color.withValues(alpha: (1 - progress) * 0.55);
       canvas.drawCircle(
         center,
-        coreSize * 0.58 + progress * size.width * 0.4,
+        coreSize * 0.55 + progress * size.width * 0.38,
         ring,
       );
     }
-    // 用两层半透明圆模拟光晕，替代 MaskFilter.blur，避免核显掉帧。
     canvas.drawCircle(
       center,
-      coreSize * 0.96,
+      coreSize * 0.92,
       Paint()..color = color.withValues(alpha: 0.14),
     );
     canvas.drawCircle(
       center,
-      coreSize * 0.72,
+      coreSize * 0.68,
       Paint()..color = color.withValues(alpha: 0.24),
     );
-    canvas.drawCircle(center, coreSize * 0.46, Paint()..color = color);
+    canvas.drawCircle(center, coreSize * 0.44, Paint()..color = color);
   }
 
   @override
@@ -121,8 +321,9 @@ class _DotPainter extends CustomPainter {
       oldDelegate.coreSize != coreSize;
 }
 
-/// 统一的层次卡片，支持悬停微高亮、选中描边与轻质感阴影。
-class GlassCard extends StatefulWidget {
+/// 高性能层次卡片：去掉重度高斯模糊阴影，用清晰的 1px 描边 + Material InkWell
+/// 提供即时的悬停高亮与点击反馈，大幅降低列表滚动与悬停时的 GPU 开销。
+class GlassCard extends StatelessWidget {
   const GlassCard({
     super.key,
     required this.child,
@@ -130,7 +331,7 @@ class GlassCard extends StatefulWidget {
     this.onTap,
     this.highlight = false,
     this.selected = false,
-    this.radius = 18,
+    this.radius = 16,
   });
 
   final Widget child;
@@ -141,73 +342,43 @@ class GlassCard extends StatefulWidget {
   final double radius;
 
   @override
-  State<GlassCard> createState() => _GlassCardState();
-}
-
-class _GlassCardState extends State<GlassCard> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final interactive = widget.onTap != null;
-    final borderColor = widget.selected
+    final borderColor = selected
         ? p.brand
-        : widget.highlight
-            ? p.brand.withValues(alpha: p.isDark ? 0.5 : 0.4)
-            : (_hovered && interactive ? p.outlineStrong : p.outline);
+        : highlight
+            ? p.brand.withValues(alpha: p.isDark ? 0.48 : 0.38)
+            : p.outline;
+    final bgColor = selected
+        ? Color.alphaBlend(
+            p.brand.withValues(alpha: p.isDark ? 0.16 : 0.08),
+            p.surface,
+          )
+        : highlight
+            ? Color.alphaBlend(
+                p.brand.withValues(alpha: p.isDark ? 0.10 : 0.05),
+                p.surface,
+              )
+            : p.surface;
 
-    return MouseRegion(
-      cursor: interactive ? SystemMouseCursors.click : MouseCursor.defer,
-      onEnter: interactive ? (_) => setState(() => _hovered = true) : null,
-      onExit: interactive ? (_) => setState(() => _hovered = false) : null,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOut,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(widget.radius),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: widget.selected
-                ? [
-                    p.brand.withValues(alpha: p.isDark ? 0.22 : 0.11),
-                    p.accent.withValues(alpha: p.isDark ? 0.08 : 0.04),
-                  ]
-                : widget.highlight
-                    ? [
-                        p.brand.withValues(alpha: p.isDark ? 0.16 : 0.09),
-                        p.accent.withValues(alpha: p.isDark ? 0.06 : 0.03),
-                      ]
-                    : [
-                        p.surface,
-                        p.isDark
-                            ? p.surface.withValues(alpha: 0.92)
-                            : p.surface,
-                      ],
-          ),
-          border: Border.all(
-            color: borderColor,
-            width: widget.selected ? 1.4 : 1,
-          ),
-          boxShadow: [
-            if (!p.isDark)
-              BoxShadow(
-                color: p.shadow,
-                blurRadius: _hovered && interactive ? 14 : 8,
-                offset: const Offset(0, 3),
-              ),
-          ],
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: widget.onTap,
-            borderRadius: BorderRadius.circular(widget.radius),
-            child: Padding(padding: widget.padding, child: widget.child),
-          ),
-        ),
+    return Material(
+      color: bgColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+        side: BorderSide(color: borderColor, width: selected ? 1.4 : 1),
       ),
+      clipBehavior: Clip.antiAlias,
+      child: onTap != null
+          ? InkWell(
+              onTap: onTap,
+              mouseCursor: SystemMouseCursors.click,
+              hoverColor: p.brand.withValues(alpha: p.isDark ? 0.09 : 0.05),
+              highlightColor:
+                  p.brand.withValues(alpha: p.isDark ? 0.15 : 0.09),
+              splashColor: p.brand.withValues(alpha: p.isDark ? 0.20 : 0.12),
+              child: Padding(padding: padding, child: child),
+            )
+          : Padding(padding: padding, child: child),
     );
   }
 }
@@ -241,7 +412,7 @@ class StatPill extends StatelessWidget {
       ),
       decoration: BoxDecoration(
         color: p.surfaceHigh,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(13),
         border: Border.all(color: p.outline),
       ),
       child: Column(
@@ -290,7 +461,7 @@ class StatPill extends StatelessWidget {
   }
 }
 
-/// 紧凑徽标（如 RTT 延迟、局域网、认证方式、端口回退提示等）。
+/// 紧凑徽标（如 RTT 延迟、局域网、认证方式等），可点击时自带 hover 与点击波纹反馈。
 class InfoBadge extends StatelessWidget {
   const InfoBadge({
     super.key,
@@ -308,15 +479,8 @@ class InfoBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final body = Container(
+    final content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: p.isDark ? 0.16 : 0.11),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: color.withValues(alpha: p.isDark ? 0.34 : 0.28),
-        ),
-      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -335,11 +499,25 @@ class InfoBadge extends StatelessWidget {
         ],
       ),
     );
-    if (onTap == null) return body;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: body,
+
+    return Material(
+      color: color.withValues(alpha: p.isDark ? 0.16 : 0.11),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(
+          color: color.withValues(alpha: p.isDark ? 0.34 : 0.28),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: onTap != null
+          ? InkWell(
+              onTap: onTap,
+              mouseCursor: SystemMouseCursors.click,
+              hoverColor: color.withValues(alpha: 0.18),
+              splashColor: color.withValues(alpha: 0.28),
+              child: content,
+            )
+          : content,
     );
   }
 }
@@ -361,17 +539,18 @@ class LanIpBuilder extends StatelessWidget {
 
 /// 实时双通道流量波形图（上传 + 下载）。
 ///
-/// 使用 [CustomPainter] 与 [RepaintBoundary] 隔离重绘区域，不引入第三方图表库，
-/// 在核显与笔记本上也能保持极低 CPU 占用。
+/// 通过 [revision] 精确控制重绘时机，配合 [RepaintBoundary] 彻底避免无关交互触发重画。
 class TrafficSparkline extends StatelessWidget {
   const TrafficSparkline({
     super.key,
     required this.samples,
-    this.height = 46,
+    this.revision = 0,
+    this.height = 42,
     this.showPeak = false,
   });
 
   final List<TrafficSample> samples;
+  final int revision;
   final double height;
   final bool showPeak;
 
@@ -395,6 +574,8 @@ class TrafficSparkline extends StatelessWidget {
               child: CustomPaint(
                 painter: _SparklinePainter(
                   samples: samples,
+                  revision: revision,
+                  sampleCount: samples.length,
                   upColor: p.brand,
                   downColor: p.accent,
                   gridColor: p.outline,
@@ -423,12 +604,16 @@ class TrafficSparkline extends StatelessWidget {
 class _SparklinePainter extends CustomPainter {
   _SparklinePainter({
     required this.samples,
+    required this.revision,
+    required this.sampleCount,
     required this.upColor,
     required this.downColor,
     required this.gridColor,
   });
 
   final List<TrafficSample> samples;
+  final int revision;
+  final int sampleCount;
   final Color upColor;
   final Color downColor;
   final Color gridColor;
@@ -436,9 +621,8 @@ class _SparklinePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final gridPaint = Paint()
-      ..color = gridColor.withValues(alpha: 0.6)
+      ..color = gridColor.withValues(alpha: 0.55)
       ..strokeWidth = 1;
-    // 两条轻量参考线
     canvas.drawLine(
       Offset(0, size.height * 0.5),
       Offset(size.width, size.height * 0.5),
@@ -452,31 +636,34 @@ class _SparklinePainter extends CustomPainter {
 
     if (samples.length < 2) return;
 
-    var maxRate = 1024; // 至少 1 KB/s 刻度，避免极小噪声拉满高度
+    var maxRate = 1024;
     for (final s in samples) {
       if (s.upPerSec > maxRate) maxRate = s.upPerSec;
       if (s.downPerSec > maxRate) maxRate = s.downPerSec;
     }
 
-    void drawSeries(List<int> values, Color color, double fillAlpha) {
+    void drawSeries(bool isUp, Color color, double fillAlpha) {
       final path = Path();
       final fill = Path();
-      final count = values.length;
+      final count = samples.length;
       final stepX = size.width / (count - 1);
       final usableH = size.height - 6;
 
-      double yFor(int v) => size.height - 2 - (v / maxRate) * usableH;
+      double yFor(int idx) {
+        final v = isUp ? samples[idx].upPerSec : samples[idx].downPerSec;
+        return size.height - 2 - (v / maxRate) * usableH;
+      }
 
       for (var i = 0; i < count; i++) {
         final x = i * stepX;
-        final y = yFor(values[i]);
+        final y = yFor(i);
         if (i == 0) {
           path.moveTo(x, y);
           fill.moveTo(x, size.height - 1);
           fill.lineTo(x, y);
         } else {
           final prevX = (i - 1) * stepX;
-          final prevY = yFor(values[i - 1]);
+          final prevY = yFor(i - 1);
           final midX = (prevX + x) / 2;
           path.cubicTo(midX, prevY, midX, y, x, y);
           fill.cubicTo(midX, prevY, midX, y, x, y);
@@ -507,16 +694,21 @@ class _SparklinePainter extends CustomPainter {
       );
     }
 
-    drawSeries(samples.map((s) => s.downPerSec).toList(), downColor, 0.22);
-    drawSeries(samples.map((s) => s.upPerSec).toList(), upColor, 0.16);
+    drawSeries(false, downColor, 0.20);
+    drawSeries(true, upColor, 0.14);
   }
 
   @override
-  bool shouldRepaint(_SparklinePainter oldDelegate) => true;
+  bool shouldRepaint(_SparklinePainter oldDelegate) =>
+      oldDelegate.revision != revision ||
+      oldDelegate.sampleCount != sampleCount ||
+      oldDelegate.upColor != upColor ||
+      oldDelegate.downColor != downColor ||
+      oldDelegate.gridColor != gridColor;
 }
 
-/// 首次出现时的淡入 + 上滑动画。
-class StaggeredItem extends StatefulWidget {
+/// 轻量列表项容器（去除逐项延时定时器与额外离屏透明层，切换页面零卡顿）。
+class StaggeredItem extends StatelessWidget {
   const StaggeredItem({
     super.key,
     required this.child,
@@ -527,40 +719,10 @@ class StaggeredItem extends StatefulWidget {
   final int index;
 
   @override
-  State<StaggeredItem> createState() => _StaggeredItemState();
+  Widget build(BuildContext context) => child;
 }
 
-class _StaggeredItemState extends State<StaggeredItem> {
-  bool _visible = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final delay = Duration(milliseconds: 30 * math.min(widget.index, 10));
-    Future<void>.delayed(delay, () {
-      if (mounted) setState(() => _visible = true);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RepaintBoundary(
-      child: AnimatedOpacity(
-        opacity: _visible ? 1 : 0,
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOut,
-        child: AnimatedSlide(
-          offset: _visible ? Offset.zero : const Offset(0, 0.08),
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-          child: widget.child,
-        ),
-      ),
-    );
-  }
-}
-
-/// 渐变首字母头像。按主机名稳定生成不同色系，便于在多节点列表中一眼区分。
+/// 渐变首字母头像（去掉模糊阴影以提升大量列表项渲染帧率）。
 class GradientAvatar extends StatelessWidget {
   const GradientAvatar({
     super.key,
@@ -612,13 +774,6 @@ class GradientAvatar extends StatelessWidget {
           end: Alignment.bottomRight,
           colors: [start, end],
         ),
-        boxShadow: [
-          BoxShadow(
-            color: start.withValues(alpha: 0.28),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
       ),
       child: Text(
         initial,
@@ -676,7 +831,10 @@ IconData inferServiceIcon(int port, String? process) {
   if (port == 53 || proc.contains('dns') || proc.contains('resolved')) {
     return Icons.dns_rounded;
   }
-  if (port == 3389 || port == 5900 || proc.contains('vnc') || proc.contains('rdp')) {
+  if (port == 3389 ||
+      port == 5900 ||
+      proc.contains('vnc') ||
+      proc.contains('rdp')) {
     return Icons.desktop_windows_rounded;
   }
   if (proc.contains('python') ||

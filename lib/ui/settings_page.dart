@@ -13,6 +13,7 @@ import '../state/controller.dart';
 import '../theme.dart';
 import '../version.dart';
 import 'floating_widget.dart';
+import 'widgets.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
@@ -553,15 +554,14 @@ class SettingsPage extends StatelessWidget {
                       ],
                     ),
                   ),
-                  IconButton(
+                  TactileIconButton(
+                    icon: Icons.delete_outline_rounded,
                     tooltip: '移除指纹',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 18,
-                      color: p.textDim,
-                    ),
-                    onPressed: () => controller.forgetKnownHost(h.hostPort),
+                    size: 30,
+                    iconSize: 18,
+                    radius: 8,
+                    color: p.textDim,
+                    onTap: () => controller.forgetKnownHost(h.hostPort),
                   ),
                 ],
               ),
@@ -724,8 +724,9 @@ class SettingsPage extends StatelessWidget {
         ),
         if (logPath != null) ...[
           const SizedBox(height: 10),
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
+          TactileSurface(
+            radius: 8,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
             onTap: () {
               Clipboard.setData(ClipboardData(text: logPath));
               ScaffoldMessenger.of(context).showSnackBar(
@@ -735,22 +736,19 @@ class SettingsPage extends StatelessWidget {
                 ),
               );
             },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  Icon(Icons.description_outlined, size: 15, color: p.textDim),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '日志：$logPath',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTheme.monoStyle(fontSize: 11.5, color: p.accent),
-                    ),
+            child: Row(
+              children: [
+                Icon(Icons.description_outlined, size: 15, color: p.textDim),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '日志：$logPath',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTheme.monoStyle(fontSize: 11.5, color: p.accent),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ],
@@ -880,8 +878,9 @@ class _SecretStorageSelectorState extends State<_SecretStorageSelector> {
         ),
         if (mode == SecretStorageMode.plaintext && secretsPath != null) ...[
           const SizedBox(height: 8),
-          InkWell(
-            borderRadius: BorderRadius.circular(6),
+          TactileSurface(
+            radius: 7,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
             onTap: () {
               Clipboard.setData(ClipboardData(text: secretsPath));
               ScaffoldMessenger.of(context).showSnackBar(
@@ -891,14 +890,11 @@ class _SecretStorageSelectorState extends State<_SecretStorageSelector> {
                 ),
               );
             },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Text(
-                '路径：$secretsPath',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTheme.monoStyle(fontSize: 11, color: p.accent),
-              ),
+            child: Text(
+              '路径：$secretsPath',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTheme.monoStyle(fontSize: 11, color: p.accent),
             ),
           ),
         ],

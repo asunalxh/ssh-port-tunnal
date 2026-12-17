@@ -212,87 +212,85 @@ class _DetailPaneState extends State<DetailPane> {
     final color = linkStateColor(session.state, p);
     final lanEnabled = !isLoopbackBind(profile.localBindAddress);
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: p.surface,
+    return Material(
+      color: p.surface,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
+        side: BorderSide(
           color: session.isOnline
               ? p.success.withValues(alpha: p.isDark ? 0.42 : 0.36)
               : session.state == LinkState.error
                   ? p.danger.withValues(alpha: 0.45)
                   : p.outline,
         ),
-        boxShadow: [
-          if (!p.isDark)
-            BoxShadow(
-              color: p.shadow,
-              blurRadius: 10,
-              offset: const Offset(0, 3),
-            ),
-        ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              GradientAvatar(
-                label: profile.name,
-                seed: profile.id,
-                heroTag: widget.embedded ? null : 'avatar-${profile.id}',
-                size: 46,
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            profile.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: AppWeight.bold,
-                              color: p.text,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                GradientAvatar(
+                  label: profile.name,
+                  seed: profile.id,
+                  heroTag: widget.embedded ? null : 'avatar-${profile.id}',
+                  size: 46,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              profile.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: AppWeight.bold,
+                                color: p.text,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        StatusDot(
-                          color: color,
-                          size: 9.5,
-                          pulsing: session.state != LinkState.idle &&
-                              session.state != LinkState.error,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(5),
-                      onTap: () => copyTextWithFeedback(
-                        context,
-                        buildSshCommand(profile),
-                        message: '已复制 SSH 登录命令',
+                          const SizedBox(width: 8),
+                          StatusDot(
+                            color: color,
+                            size: 9.5,
+                            pulsing: session.isBusy ||
+                                session.state == LinkState.retrying,
+                          ),
+                        ],
                       ),
-                      child: Text(
-                        '${profile.username}@${profile.host}:${profile.port}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTheme.monoStyle(
-                          fontSize: 12,
-                          color: p.textDim,
+                      const SizedBox(height: 3),
+                      TactileSurface(
+                        radius: 6,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1.5,
+                        ),
+                        onTap: () => copyTextWithFeedback(
+                          context,
+                          buildSshCommand(profile),
+                          message: '已复制 SSH 登录命令',
+                        ),
+                        child: Text(
+                          '${profile.username}@${profile.host}:${profile.port}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTheme.monoStyle(
+                            fontSize: 12,
+                            color: p.textDim,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
               if (widget.embedded) ...[
                 const SizedBox(width: 8),
                 if (isDesktop && controller != null)
@@ -505,6 +503,7 @@ class _DetailPaneState extends State<DetailPane> {
             ),
         ],
       ),
+      ),
     );
   }
 
@@ -566,6 +565,7 @@ class _DetailPaneState extends State<DetailPane> {
               // 始终保留稳定高度的波形区，避免连接/断开时整个页面上下跳动。
               TrafficSparkline(
                 samples: session.trafficHistory,
+                revision: session.traffic.value,
                 height: 40,
                 showPeak: true,
               ),
@@ -584,31 +584,17 @@ class _DetailPaneState extends State<DetailPane> {
     bool spinning = false,
   }) {
     final p = context.palette;
-    return Tooltip(
-      message: tooltip,
-      child: Container(
-        decoration: BoxDecoration(
-          color: p.surfaceHigh,
-          borderRadius: BorderRadius.circular(11),
-          border: Border.all(color: p.outline),
-        ),
-        child: IconButton(
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-          onPressed: onTap,
-          icon: AnimatedRotation(
-            turns: spinning ? 1 : 0,
-            duration: const Duration(milliseconds: 900),
-            child: Icon(
-              icon,
-              size: 18,
-              color: onTap == null
-                  ? p.textDim.withValues(alpha: 0.4)
-                  : p.text,
-            ),
-          ),
-        ),
-      ),
+    return TactileIconButton(
+      icon: icon,
+      tooltip: tooltip,
+      onTap: onTap,
+      size: 36,
+      iconSize: 18,
+      radius: 11,
+      color: p.text,
+      backgroundColor: p.surfaceHigh,
+      borderColor: p.outline,
+      spinning: spinning,
     );
   }
 
@@ -640,49 +626,50 @@ class _DetailPaneState extends State<DetailPane> {
         ),
         const Spacer(),
         if (activeList.isNotEmpty)
-          Tooltip(
-            message: '复制全部活动端口地址',
-            child: IconButton(
-              visualDensity: VisualDensity.compact,
-              onPressed: () {
-                final lanEnabled =
-                    !isLoopbackBind(session.profile.localBindAddress);
-                final host =
-                    lanEnabled ? (lanIpv4Notifier.value ?? '0.0.0.0') : '127.0.0.1';
-                final lines = activeList.map((t) {
-                  final name = t.alias ?? t.process ?? 'port-${t.remotePort}';
-                  return '$name: $host:${t.localPort}';
-                }).join('\n');
-                copyTextWithFeedback(
-                  context,
-                  lines,
-                  message: '已复制 ${activeList.length} 个活动端口地址',
-                );
-              },
-              icon: Icon(Icons.copy_all_rounded, size: 18, color: p.textDim),
-            ),
+          TactileIconButton(
+            icon: Icons.copy_all_rounded,
+            tooltip: '复制全部活动端口地址',
+            size: 32,
+            iconSize: 18,
+            radius: 9,
+            color: p.textDim,
+            onTap: () {
+              final lanEnabled =
+                  !isLoopbackBind(session.profile.localBindAddress);
+              final host = lanEnabled
+                  ? (lanIpv4Notifier.value ?? '0.0.0.0')
+                  : '127.0.0.1';
+              final lines = activeList.map((t) {
+                final name = t.alias ?? t.process ?? 'port-${t.remotePort}';
+                return '$name: $host:${t.localPort}';
+              }).join('\n');
+              copyTextWithFeedback(
+                context,
+                lines,
+                message: '已复制 ${activeList.length} 个活动端口地址',
+              );
+            },
           ),
-        if (session.tunnels.isNotEmpty)
-          Tooltip(
-            message: compactView ? '切换为卡片网格视图' : '切换为紧凑列表视图',
-            child: IconButton(
-              visualDensity: VisualDensity.compact,
-              onPressed: () {
-                if (controller != null) {
-                  controller.setCompactPortView(!compactView);
-                } else {
-                  setState(() => _localCompactFallback = !_localCompactFallback);
-                }
-              },
-              icon: Icon(
-                compactView
-                    ? Icons.grid_view_rounded
-                    : Icons.view_list_rounded,
-                size: 18,
-                color: p.textDim,
-              ),
-            ),
+        if (session.tunnels.isNotEmpty) ...[
+          const SizedBox(width: 4),
+          TactileIconButton(
+            icon: compactView
+                ? Icons.grid_view_rounded
+                : Icons.view_list_rounded,
+            tooltip: compactView ? '切换为卡片网格视图' : '切换为紧凑列表视图',
+            size: 32,
+            iconSize: 18,
+            radius: 9,
+            color: p.textDim,
+            onTap: () {
+              if (controller != null) {
+                controller.setCompactPortView(!compactView);
+              } else {
+                setState(() => _localCompactFallback = !_localCompactFallback);
+              }
+            },
           ),
+        ],
         if (session.tunnels.isNotEmpty)
           TextButton(
             onPressed: () => session.setAllEnabled(!allEnabled),
@@ -827,11 +814,11 @@ class _DetailPaneState extends State<DetailPane> {
 
     if (compactView) {
       return [
-        Container(
-          decoration: BoxDecoration(
-            color: p.surface,
+        Material(
+          color: p.surface,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: p.outline),
+            side: BorderSide(color: p.outline),
           ),
           clipBehavior: Clip.antiAlias,
           child: Column(
@@ -1076,83 +1063,86 @@ class _TunnelTileState extends State<TunnelTile> {
         return MouseRegion(
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            color:
-                _hovered ? p.surfaceHigh.withValues(alpha: 0.7) : p.surface,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-              children: [
-                Icon(
-                  inferServiceIcon(tunnel.remotePort, tunnel.process),
-                  size: 15,
-                  color: accent,
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 52,
-                  child: Text(
-                    ':${tunnel.remotePort}',
-                    style: AppTheme.monoStyle(
-                      fontSize: 12.5,
-                      weight: AppWeight.bold,
-                      color: accent,
+          child: Material(
+            color: _hovered
+                ? p.surfaceHigh.withValues(alpha: 0.72)
+                : p.surface,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    inferServiceIcon(tunnel.remotePort, tunnel.process),
+                    size: 15,
+                    color: accent,
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 52,
+                    child: Text(
+                      ':${tunnel.remotePort}',
+                      style: AppTheme.monoStyle(
+                        fontSize: 12.5,
+                        weight: AppWeight.bold,
+                        color: accent,
+                      ),
                     ),
                   ),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Row(
-                    children: [
-                      if (tunnel.pinned) ...[
-                        Icon(
-                          Icons.push_pin_rounded,
-                          size: 11.5,
-                          color: p.warning,
-                        ),
-                        const SizedBox(width: 4),
-                      ],
-                      Flexible(
-                        child: Text(
-                          titleText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: AppWeight.bold,
-                            color: p.text,
+                  Expanded(
+                    flex: 2,
+                    child: Row(
+                      children: [
+                        if (tunnel.pinned) ...[
+                          Icon(
+                            Icons.push_pin_rounded,
+                            size: 11.5,
+                            color: p.warning,
                           ),
-                        ),
-                      ),
-                      if (widget.showServerBadge) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: p.surfaceHigh,
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(color: p.outline),
-                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Flexible(
                           child: Text(
-                            session.profile.name,
-                            style: TextStyle(fontSize: 10, color: p.textDim),
+                            titleText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: AppWeight.bold,
+                              color: p.text,
+                            ),
                           ),
                         ),
+                        if (widget.showServerBadge) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: p.surfaceHigh,
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(color: p.outline),
+                            ),
+                            child: Text(
+                              session.profile.name,
+                              style: TextStyle(fontSize: 10, color: p.textDim),
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 2,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: active ? () => _copyLocal(context) : null,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: TactileSurface(
+                      radius: 6,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      onTap: active ? () => _copyLocal(context) : null,
                       child: LanIpBuilder(
                         builder: (context, lanIp) => Row(
                           children: [
@@ -1181,72 +1171,68 @@ class _TunnelTileState extends State<TunnelTile> {
                       ),
                     ),
                   ),
-                ),
-                if (showTrafficCol) ...[
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 98,
-                    child: ValueListenableBuilder<int>(
-                      valueListenable: session.traffic,
-                      builder: (context, _, __) {
-                        final hasRate = tunnel.bytesUpPerSec > 0 ||
-                            tunnel.bytesDownPerSec > 0;
-                        final txt = tunnel.error != null
-                            ? '异常'
-                            : active
-                                ? (hasRate
-                                    ? '↓${formatSpeed(tunnel.bytesDownPerSec)}'
-                                    : '${tunnel.connections} 连接')
-                                : (tunnel.enabled ? '待启动' : '已关闭');
-                        return Text(
-                          txt,
-                          textAlign: TextAlign.right,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTheme.monoStyle(
-                            fontSize: 11,
-                            color: tunnel.error != null
-                                ? p.danger
-                                : (hasRate ? p.accent : p.textDim),
-                          ),
-                        );
-                      },
+                  if (showTrafficCol) ...[
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 98,
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: session.traffic,
+                        builder: (context, _, __) {
+                          final hasRate = tunnel.bytesUpPerSec > 0 ||
+                              tunnel.bytesDownPerSec > 0;
+                          final txt = tunnel.error != null
+                              ? '异常'
+                              : active
+                                  ? (hasRate
+                                      ? '↓${formatSpeed(tunnel.bytesDownPerSec)}'
+                                      : '${tunnel.connections} 连接')
+                                  : (tunnel.enabled ? '待启动' : '已关闭');
+                          return Text(
+                            txt,
+                            textAlign: TextAlign.right,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.monoStyle(
+                              fontSize: 11,
+                              color: tunnel.error != null
+                                  ? p.danger
+                                  : (hasRate ? p.accent : p.textDim),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  TactileIconButton(
+                    icon: Icons.open_in_new_rounded,
+                    tooltip: '在浏览器打开',
+                    size: 28,
+                    iconSize: 15.5,
+                    radius: 8,
+                    color: p.accent,
+                    onTap: active ? () => _openInBrowser(context) : null,
+                  ),
+                  const SizedBox(width: 2),
+                  TactileIconButton(
+                    icon: Icons.tune_rounded,
+                    tooltip: '编辑端口与备注',
+                    size: 28,
+                    iconSize: 15.5,
+                    radius: 8,
+                    color: p.textDim,
+                    onTap: () => _editRule(context),
+                  ),
+                  Transform.scale(
+                    scale: 0.80,
+                    child: Switch(
+                      value: tunnel.enabled,
+                      onChanged: (value) =>
+                          session.togglePort(tunnel.remotePort, value),
                     ),
                   ),
                 ],
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: '在浏览器打开',
-                  visualDensity: VisualDensity.compact,
-                  constraints:
-                      const BoxConstraints(minWidth: 28, minHeight: 28),
-                  padding: EdgeInsets.zero,
-                  icon: Icon(
-                    Icons.open_in_new_rounded,
-                    size: 15.5,
-                    color:
-                        active ? p.accent : p.textDim.withValues(alpha: 0.35),
-                  ),
-                  onPressed: active ? () => _openInBrowser(context) : null,
-                ),
-                IconButton(
-                  tooltip: '编辑端口与备注',
-                  visualDensity: VisualDensity.compact,
-                  constraints:
-                      const BoxConstraints(minWidth: 28, minHeight: 28),
-                  padding: EdgeInsets.zero,
-                  icon: Icon(Icons.tune_rounded, size: 15.5, color: p.textDim),
-                  onPressed: () => _editRule(context),
-                ),
-                Transform.scale(
-                  scale: 0.80,
-                  child: Switch(
-                    value: tunnel.enabled,
-                    onChanged: (value) =>
-                        session.togglePort(tunnel.remotePort, value),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         );
@@ -1269,217 +1255,215 @@ class _TunnelTileState extends State<TunnelTile> {
     final hasCustomRemoteHost =
         tunnel.remoteHost.isNotEmpty && tunnel.remoteHost != '127.0.0.1';
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
-        decoration: BoxDecoration(
-          color: p.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: tunnel.error != null
-                ? p.danger.withValues(alpha: 0.45)
-                : active
-                    ? p.success.withValues(alpha: _hovered ? 0.58 : 0.34)
-                    : (_hovered ? p.outlineStrong : p.outline),
+    return RepaintBoundary(
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: _hovered
+              ? Color.alphaBlend(
+                  p.brand.withValues(alpha: p.isDark ? 0.05 : 0.025),
+                  p.surface,
+                )
+              : p.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(
+              color: tunnel.error != null
+                  ? p.danger.withValues(alpha: 0.48)
+                  : active
+                      ? p.success.withValues(alpha: _hovered ? 0.62 : 0.36)
+                      : (_hovered ? p.outlineStrong : p.outline),
+            ),
           ),
-          boxShadow: [
-            if (!p.isDark)
-              BoxShadow(
-                color: p.shadow,
-                blurRadius: _hovered ? 10 : 5,
-                offset: const Offset(0, 2),
-              ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 60,
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 7,
-                    horizontal: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: active
-                        ? p.success.withValues(alpha: p.isDark ? 0.14 : 0.10)
-                        : p.surfaceHigh,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(
-                      color: active
-                          ? p.success.withValues(alpha: 0.32)
-                          : p.outline,
-                    ),
-                  ),
-                  child: Column(
-                    children: [
-                      Icon(
-                        inferServiceIcon(tunnel.remotePort, tunnel.process),
-                        size: 13,
-                        color: accent,
+                Row(
+                  children: [
+                    Container(
+                      width: 60,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 7,
+                        horizontal: 5,
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${tunnel.remotePort}',
-                        style: AppTheme.monoStyle(
-                          fontSize: 13.5,
-                          weight: AppWeight.bold,
-                          color: accent,
+                      decoration: BoxDecoration(
+                        color: active
+                            ? p.success.withValues(alpha: p.isDark ? 0.14 : 0.10)
+                            : p.surfaceHigh,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: active
+                              ? p.success.withValues(alpha: 0.32)
+                              : p.outline,
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                      child: Column(
                         children: [
-                          if (tunnel.pinned) ...[
-                            Icon(
-                              Icons.push_pin_rounded,
-                              size: 12,
-                              color: p.warning,
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                          Flexible(
-                            child: Text(
-                              titleText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: AppWeight.bold,
-                                color: p.text,
-                              ),
+                          Icon(
+                            inferServiceIcon(tunnel.remotePort, tunnel.process),
+                            size: 13,
+                            color: accent,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${tunnel.remotePort}',
+                            style: AppTheme.monoStyle(
+                              fontSize: 13.5,
+                              weight: AppWeight.bold,
+                              color: accent,
                             ),
                           ),
-                          if (widget.showServerBadge) ...[
-                            const SizedBox(width: 5),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: p.surfaceHigh,
-                                borderRadius: BorderRadius.circular(5),
-                                border: Border.all(color: p.outline),
-                              ),
-                              child: Text(
-                                session.profile.name,
-                                style: TextStyle(
-                                  fontSize: 9.5,
-                                  color: p.textDim,
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (tunnel.manual) ...[
-                            const SizedBox(width: 5),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: p.brand.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                '手动',
-                                style: TextStyle(fontSize: 9.5, color: p.brand),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
-                      const SizedBox(height: 3),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: active ? () => _copyLocal(context) : null,
-                        onLongPress: () => _editRule(context),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 1.5),
-                          child: LanIpBuilder(
-                            builder: (context, lanIp) => Row(
-                              children: [
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              if (tunnel.pinned) ...[
                                 Icon(
-                                  lanEnabled
-                                      ? Icons.lan_outlined
-                                      : Icons.arrow_forward_rounded,
-                                  size: 12.5,
-                                  color: lanEnabled ? p.accent : p.textDim,
+                                  Icons.push_pin_rounded,
+                                  size: 12,
+                                  color: p.warning,
                                 ),
                                 const SizedBox(width: 4),
-                                Flexible(
+                              ],
+                              Flexible(
+                                child: Text(
+                                  titleText,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: AppWeight.bold,
+                                    color: p.text,
+                                  ),
+                                ),
+                              ),
+                              if (widget.showServerBadge) ...[
+                                const SizedBox(width: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: p.surfaceHigh,
+                                    borderRadius: BorderRadius.circular(5),
+                                    border: Border.all(color: p.outline),
+                                  ),
                                   child: Text(
-                                    _address(lanIp),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppTheme.monoStyle(
-                                      fontSize: 12.5,
-                                      weight: AppWeight.bold,
-                                      color: active ? p.text : p.textDim,
+                                    session.profile.name,
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      color: p.textDim,
                                     ),
                                   ),
                                 ),
-                                if (active) ...[
-                                  const SizedBox(width: 4),
-                                  Icon(
-                                    Icons.copy_rounded,
-                                    size: 11.5,
-                                    color: p.textDim.withValues(alpha: 0.7),
-                                  ),
-                                ],
                               ],
+                              if (tunnel.manual) ...[
+                                const SizedBox(width: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: p.brand.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    '手动',
+                                    style: TextStyle(fontSize: 9.5, color: p.brand),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          TactileSurface(
+                            radius: 6,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 1.5,
+                            ),
+                            onTap: active ? () => _copyLocal(context) : null,
+                            onLongPress: () => _editRule(context),
+                            child: LanIpBuilder(
+                              builder: (context, lanIp) => Row(
+                                children: [
+                                  Icon(
+                                    lanEnabled
+                                        ? Icons.lan_outlined
+                                        : Icons.arrow_forward_rounded,
+                                    size: 12.5,
+                                    color: lanEnabled ? p.accent : p.textDim,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      _address(lanIp),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTheme.monoStyle(
+                                        fontSize: 12.5,
+                                        weight: AppWeight.bold,
+                                        color: active ? p.text : p.textDim,
+                                      ),
+                                    ),
+                                  ),
+                                  if (active) ...[
+                                    const SizedBox(width: 4),
+                                    Icon(
+                                      Icons.copy_rounded,
+                                      size: 11.5,
+                                      color: p.textDim.withValues(alpha: 0.7),
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                    TactileIconButton(
+                      icon: Icons.open_in_new_rounded,
+                      tooltip:
+                          '在浏览器打开 ${browserSchemeForPort(tunnel.remotePort)}://127.0.0.1:${tunnel.localPort}',
+                      size: 30,
+                      iconSize: 16.5,
+                      radius: 8,
+                      color: p.accent,
+                      onTap: active ? () => _openInBrowser(context) : null,
+                    ),
+                    const SizedBox(width: 2),
+                    TactileIconButton(
+                      icon: Icons.tune_rounded,
+                      tooltip: '编辑本地端口与备注',
+                      size: 30,
+                      iconSize: 16.5,
+                      radius: 8,
+                      color: p.textDim,
+                      onTap: () => _editRule(context),
+                    ),
+                    Transform.scale(
+                      scale: 0.84,
+                      child: Switch(
+                        value: tunnel.enabled,
+                        onChanged: (value) =>
+                            session.togglePort(tunnel.remotePort, value),
+                      ),
+                    ),
+                  ],
                 ),
-                IconButton(
-                  tooltip:
-                      '在浏览器打开 ${browserSchemeForPort(tunnel.remotePort)}://127.0.0.1:${tunnel.localPort}',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                  icon: Icon(
-                    Icons.open_in_new_rounded,
-                    size: 16.5,
-                    color:
-                        active ? p.accent : p.textDim.withValues(alpha: 0.35),
-                  ),
-                  onPressed: active ? () => _openInBrowser(context) : null,
-                ),
-                IconButton(
-                  tooltip: '编辑本地端口与备注',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                  icon: Icon(Icons.tune_rounded, size: 16.5, color: p.textDim),
-                  onPressed: () => _editRule(context),
-                ),
-                Transform.scale(
-                  scale: 0.84,
-                  child: Switch(
-                    value: tunnel.enabled,
-                    onChanged: (value) =>
-                        session.togglePort(tunnel.remotePort, value),
-                  ),
-                ),
-              ],
-            ),
             const SizedBox(height: 6),
             ValueListenableBuilder<int>(
               valueListenable: session.traffic,
@@ -1552,6 +1536,8 @@ class _TunnelTileState extends State<TunnelTile> {
             ),
           ],
         ),
+        ),
+      ),
       ),
     );
   }

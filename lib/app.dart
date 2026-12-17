@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:screen_retriever/screen_retriever.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -87,6 +88,8 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   Brightness? _windowBrightness;
   String? _lastTraySignature;
   Rect? _savedNormalBounds;
+  Rect? _orbAnchorRect;
+  Offset? _lastProgrammaticFloatingPos;
   FloatingPanelMode _floatingPanelMode = FloatingPanelMode.compact;
   bool _switchingWindow = false;
 
@@ -194,12 +197,79 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
 
   // ----------------------------------------------------------- 悬浮窗生命周期
 
+  /// 获取所有显示器可用工作区（自动排除任务栏 / Dock / 菜单栏）。
+  Future<List<Rect>> _getWorkAreas() async {
+    try {
+      final displays = await screenRetriever.getAllDisplays();
+      final areas = <Rect>[];
+      for (final d in displays) {
+        final pos = d.visiblePosition ?? Offset.zero;
+        final sz = d.visibleSize ?? d.size;
+        if (sz.width > 0 && sz.height > 0) {
+          areas.add(Rect.fromLTWH(pos.dx, pos.dy, sz.width, sz.height));
+        }
+      }
+      if (areas.isNotEmpty) return areas;
+    } catch (_) {}
+    try {
+      final primary = await screenRetriever.getPrimaryDisplay();
+      final pos = primary.visiblePosition ?? Offset.zero;
+      final sz = primary.visibleSize ?? primary.size;
+      if (sz.width > 0 && sz.height > 0) {
+        return [Rect.fromLTWH(pos.dx, pos.dy, sz.width, sz.height)];
+      }
+    } catch (_) {}
+    return const [Rect.fromLTWH(0, 0, 1920, 1040)];
+  }
+
+  /// 计算不超出屏幕边界的悬浮窗矩形并一次性原子应用。
+  Future<void> _placeFloatingWindow(
+    FloatingPanelMode targetMode,
+    double scale, {
+    required bool collapsingToOrb,
+  }) async {
+    final targetSize = floatingWindowSizeFor(targetMode, scale);
+    final currentBounds = await windowManager.getBounds();
+    final workAreas = await _getWorkAreas();
+
+    Rect anchor;
+    if (collapsingToOrb) {
+      // 如果展开后用户没有手动拖走窗口，收缩回原来的圆球停靠点；若拖过则留在当前位置左上角。
+      final expected = _lastProgrammaticFloatingPos;
+      final dragged = expected != null &&
+          (currentBounds.topLeft - expected).distance > 8;
+      final savedOrb = _orbAnchorRect;
+      anchor = (!dragged && savedOrb != null)
+          ? savedOrb
+          : Rect.fromLTWH(
+              currentBounds.left,
+              currentBounds.top,
+              targetSize.width,
+              targetSize.height,
+            );
+    } else {
+      anchor = _orbAnchorRect ?? currentBounds;
+    }
+
+    final work = pickWorkAreaForPoint(anchor.center, workAreas);
+    final clamped = clampFloatingRect(
+      anchorRect: anchor,
+      targetSize: targetSize,
+      workArea: work,
+      margin: 10,
+    );
+    await windowManager.setBounds(clamped);
+    _lastProgrammaticFloatingPos = clamped.topLeft;
+    if (targetMode == FloatingPanelMode.compact) {
+      _orbAnchorRect = clamped;
+    }
+  }
+
   Future<void> _applyFloatingMode(bool enabled) async {
     if (!isDesktop || _switchingWindow) return;
     _switchingWindow = true;
     try {
       if (mounted) {
-        // 切换形态时收起任何二级路由/弹窗，避免盖住悬浮窗或残留。
         Navigator.of(context).popUntil((route) => route.isFirst);
       }
       if (enabled) {
@@ -215,7 +285,6 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
           _controller.floatingScale,
         );
         if (Platform.isMacOS) {
-          // macOS 上 setTitleBarStyle(hidden) 会把 isOpaque 设为 false，保证圆球外角完全透明。
           await windowManager.setTitleBarStyle(
             TitleBarStyle.hidden,
             windowButtonVisibility: false,
@@ -232,29 +301,50 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
         await windowManager.setMinimumSize(const Size(56, 56));
         await windowManager.setResizable(false);
         await windowManager.setAlwaysOnTop(true);
-        await windowManager.setSize(compactSize);
+
+        final workAreas = await _getWorkAreas();
         final savedPos = _controller.store.floatingPosition;
-        if (savedPos != null &&
-            savedPos.$1 >= -20 &&
-            savedPos.$2 >= -20 &&
-            savedPos.$1 < 10000 &&
-            savedPos.$2 < 10000) {
-          await windowManager.setPosition(Offset(savedPos.$1, savedPos.$2));
+        Rect initialAnchor;
+        if (savedPos != null) {
+          initialAnchor = Rect.fromLTWH(
+            savedPos.$1,
+            savedPos.$2,
+            compactSize.width,
+            compactSize.height,
+          );
         } else {
-          await windowManager.setAlignment(Alignment.topRight);
+          final primary = workAreas.first;
+          initialAnchor = Rect.fromLTWH(
+            primary.right - compactSize.width - 20,
+            primary.top + 48,
+            compactSize.width,
+            compactSize.height,
+          );
         }
-        await _syncNativeFloatingShape();
+        final work = pickWorkAreaForPoint(initialAnchor.center, workAreas);
+        final clamped = clampFloatingRect(
+          anchorRect: initialAnchor,
+          targetSize: compactSize,
+          workArea: work,
+          margin: 10,
+        );
+        await windowManager.setBounds(clamped);
+        _orbAnchorRect = clamped;
+        _lastProgrammaticFloatingPos = clamped.topLeft;
+
         await windowManager.show();
         await windowManager.focus();
         _setActive(true);
       } else {
         try {
-          final pos = await windowManager.getPosition();
+          final pos = _floatingPanelMode == FloatingPanelMode.compact
+              ? await windowManager.getPosition()
+              : (_orbAnchorRect?.topLeft ?? await windowManager.getPosition());
           await _controller.store.setFloatingPosition(pos.dx, pos.dy);
         } catch (_) {}
         await windowManager.setAlwaysOnTop(false);
         if (Platform.isWindows) {
-          // 清除圆形/圆角裁剪与 DWM Accent，确保主窗口标题栏及最小化/最大化/关闭按钮完好。
+          // 清除 DWM Accent 与残留区域，确保主窗口标题栏及最小化/最大化/关闭按钮完好。
           try {
             final hwnd = await windowManager.getId();
             NativeWindowShape.clear(hwnd);
@@ -299,28 +389,20 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     }
   }
 
-  Future<void> _syncNativeFloatingShape() async {
-    if (!Platform.isWindows || !_controller.floatingMode) return;
-    try {
-      final hwnd = await windowManager.getId();
-      if (_floatingPanelMode == FloatingPanelMode.compact) {
-        NativeWindowShape.applyCircle(hwnd);
-      } else {
-        final dpr = mounted ? MediaQuery.devicePixelRatioOf(context) : 1.0;
-        final radiusPx = (18 * _controller.floatingScale * dpr * 2).round();
-        NativeWindowShape.applyRoundedRect(hwnd, radiusPx: radiusPx);
-      }
-    } catch (_) {}
-  }
-
   Future<void> _onFloatingModeChanged(FloatingPanelMode mode) async {
+    final prev = _floatingPanelMode;
     _floatingPanelMode = mode;
     if (!isDesktop || !_controller.floatingMode) return;
     try {
-      await windowManager.setSize(
-        floatingWindowSizeFor(mode, _controller.floatingScale),
+      if (prev == FloatingPanelMode.compact) {
+        // 展开前记录圆球此刻最新停靠位置，用于方向判定和收起还原。
+        _orbAnchorRect = await windowManager.getBounds();
+      }
+      await _placeFloatingWindow(
+        mode,
+        _controller.floatingScale,
+        collapsingToOrb: mode == FloatingPanelMode.compact,
       );
-      await _syncNativeFloatingShape();
     } catch (_) {}
   }
 
@@ -328,10 +410,11 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     _refreshTrayMenu(force: true);
     if (!isDesktop || !_controller.floatingMode) return;
     try {
-      await windowManager.setSize(
-        floatingWindowSizeFor(_floatingPanelMode, scale),
+      await _placeFloatingWindow(
+        _floatingPanelMode,
+        scale,
+        collapsingToOrb: false,
       );
-      await _syncNativeFloatingShape();
     } catch (_) {}
   }
 
@@ -639,6 +722,18 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   void onWindowBlur() {
     // 悬浮窗置顶时仍保持可见，仅在普通窗口失焦时关闭 TickerMode。
     if (!_controller.floatingMode) _setActive(false);
+  }
+
+  @override
+  void onWindowMoved() {
+    if (_controller.floatingMode &&
+        _floatingPanelMode == FloatingPanelMode.compact) {
+      unawaited(
+        windowManager.getBounds().then((b) {
+          _orbAnchorRect = b;
+        }).catchError((Object _) {}),
+      );
+    }
   }
 
   @override

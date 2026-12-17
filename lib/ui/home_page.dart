@@ -209,13 +209,6 @@ class _HomePageState extends State<HomePage> {
                   end: Alignment.bottomRight,
                   colors: [p.brand, p.accent],
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: p.brand.withValues(alpha: 0.32),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
               ),
               child: const Icon(
                 Icons.hub_rounded,
@@ -296,37 +289,33 @@ class _HomePageState extends State<HomePage> {
     final p = context.palette;
     return Tooltip(
       message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          TactileSurface(
+            onTap: onTap,
+            radius: 12,
+            color: selected
+                ? p.brand.withValues(alpha: p.isDark ? 0.24 : 0.14)
+                : Colors.transparent,
+            borderColor: selected
+                ? p.brand.withValues(alpha: 0.45)
+                : Colors.transparent,
+            child: SizedBox(
               width: 40,
               height: 40,
-              decoration: BoxDecoration(
-                color: selected
-                    ? p.brand.withValues(alpha: p.isDark ? 0.24 : 0.14)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: selected
-                      ? p.brand.withValues(alpha: 0.45)
-                      : Colors.transparent,
-                ),
-              ),
               child: Icon(
                 icon,
                 size: 20,
                 color: selected ? p.brand : p.textDim,
               ),
             ),
-            if (badge != null)
-              Positioned(
-                right: -3,
-                top: -3,
+          ),
+          if (badge != null)
+            Positioned(
+              right: -3,
+              top: -3,
+              child: IgnorePointer(
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 4.5,
@@ -346,8 +335,8 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -359,12 +348,14 @@ class _HomePageState extends State<HomePage> {
     required VoidCallback onTap,
   }) {
     final p = context.palette;
-    return Tooltip(
-      message: tooltip,
-      child: IconButton(
-        onPressed: onTap,
-        icon: Icon(icon, size: 19, color: p.textDim),
-      ),
+    return TactileIconButton(
+      icon: icon,
+      tooltip: tooltip,
+      onTap: onTap,
+      size: 38,
+      iconSize: 19,
+      radius: 10,
+      color: p.textDim,
     );
   }
 
@@ -560,25 +551,20 @@ class _HomePageState extends State<HomePage> {
   ) {
     final p = context.palette;
     final selected = _nodeFilter == filter;
-    return InkWell(
-      borderRadius: BorderRadius.circular(7),
+    return TactileSurface(
+      radius: 7,
+      color: selected
+          ? p.brand.withValues(alpha: p.isDark ? 0.22 : 0.14)
+          : p.surfaceHigh,
+      borderColor: selected ? p.brand : p.outline,
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       onTap: () => setState(() => _nodeFilter = filter),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-        decoration: BoxDecoration(
-          color: selected
-              ? p.brand.withValues(alpha: p.isDark ? 0.22 : 0.14)
-              : p.surfaceHigh,
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: selected ? p.brand : p.outline),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: selected ? AppWeight.bold : AppWeight.regular,
-            color: selected ? p.brand : p.textDim,
-          ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: selected ? AppWeight.bold : AppWeight.regular,
+          color: selected ? p.brand : p.textDim,
         ),
       ),
     );
@@ -713,11 +699,11 @@ class _HomePageState extends State<HomePage> {
                   )
                 : ListView(
                     children: [
-                      Container(
-                        decoration: BoxDecoration(
-                          color: p.surface,
+                      Material(
+                        color: p.surface,
+                        shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: p.outline),
+                          side: BorderSide(color: p.outline),
                         ),
                         clipBehavior: Clip.antiAlias,
                         child: Column(
@@ -1228,30 +1214,23 @@ class _HomePageState extends State<HomePage> {
     bool anyActive,
   ) {
     final p = context.palette;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      decoration: BoxDecoration(
-        color: anyActive ? p.danger.withValues(alpha: 0.16) : p.brand,
-        borderRadius: BorderRadius.circular(13),
-      ),
-      child: IconButton(
-        visualDensity: VisualDensity.compact,
-        tooltip: anyActive ? '全部断开' : '全部连接',
-        onPressed: controller.sessions.isEmpty
-            ? null
-            : () {
-                if (anyActive) {
-                  controller.disconnectAll();
-                } else {
-                  controller.connectAll();
-                }
-              },
-        icon: Icon(
-          anyActive ? Icons.power_settings_new_rounded : Icons.bolt_rounded,
-          size: 20,
-          color: anyActive ? p.danger : Colors.white,
-        ),
-      ),
+    return TactileIconButton(
+      icon: anyActive ? Icons.power_settings_new_rounded : Icons.bolt_rounded,
+      tooltip: anyActive ? '全部断开' : '全部连接',
+      size: 36,
+      iconSize: 20,
+      radius: 13,
+      color: anyActive ? p.danger : Colors.white,
+      backgroundColor: anyActive ? p.danger.withValues(alpha: 0.16) : p.brand,
+      onTap: controller.sessions.isEmpty
+          ? null
+          : () {
+              if (anyActive) {
+                controller.disconnectAll();
+              } else {
+                controller.connectAll();
+              }
+            },
     );
   }
 
@@ -1673,37 +1652,37 @@ class _SidebarNodeCardState extends State<_SidebarNodeCard> {
     final color = linkStateColor(session.state, p);
     final connected = session.isOnline || session.isBusy;
 
-    return GestureDetector(
-      onSecondaryTapDown: (d) => widget.onContextMenu(d.globalPosition),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          decoration: BoxDecoration(
-            color: widget.selected
-                ? p.brand.withValues(alpha: p.isDark ? 0.16 : 0.09)
-                : (_hovered ? p.surfaceHigh : p.surface),
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(
-              color: widget.selected
-                  ? p.brand.withValues(alpha: 0.7)
-                  : (_hovered ? p.outlineStrong : p.outline),
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
+    return RepaintBoundary(
+      child: GestureDetector(
+        onSecondaryTapDown: (d) => widget.onContextMenu(d.globalPosition),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
           child: Material(
-            color: Colors.transparent,
+            color: widget.selected
+                ? p.brand.withValues(alpha: p.isDark ? 0.18 : 0.10)
+                : (_hovered ? p.surfaceHigh : p.surface),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(13),
+              side: BorderSide(
+                color: widget.selected
+                    ? p.brand.withValues(alpha: 0.72)
+                    : (_hovered ? p.outlineStrong : p.outline),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: widget.onSelect,
+              hoverColor: p.brand.withValues(alpha: p.isDark ? 0.08 : 0.05),
+              highlightColor: p.brand.withValues(alpha: p.isDark ? 0.16 : 0.10),
+              splashColor: p.brand.withValues(alpha: p.isDark ? 0.22 : 0.14),
               child: IntrinsicHeight(
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     // 左侧状态指示竖条
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
+                    Container(
                       width: 3.5,
                       color: session.state == LinkState.idle
                           ? Colors.transparent
@@ -1904,7 +1883,11 @@ class _ProfileCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                StatusDot(color: color, pulsing: connected),
+                StatusDot(
+                  color: color,
+                  pulsing:
+                      session.isBusy || session.state == LinkState.retrying,
+                ),
                 const SizedBox(width: 2),
                 Switch(
                   value: connected,
