@@ -5,6 +5,7 @@ import '../core/ssh_config_parser.dart';
 import '../core/ssh_engine.dart';
 import '../models.dart';
 import '../theme.dart';
+import 'widgets.dart';
 
 class ProfileSheet extends StatefulWidget {
   const ProfileSheet({
@@ -512,10 +513,8 @@ class _ProfileSheetState extends State<ProfileSheet> {
                     onChanged: _setLanAccess,
                   ),
                   if (_lanAccess)
-                    FutureBuilder<String?>(
-                      future: localLanIpv4(),
-                      builder: (context, snapshot) {
-                        final ip = snapshot.data;
+                    LanIpBuilder(
+                      builder: (context, ip) {
                         if (ip == null) return const SizedBox.shrink();
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 6),

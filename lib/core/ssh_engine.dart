@@ -1088,15 +1088,16 @@ class _Engine {
         'authenticated ${profile.host}:${profile.port} (${connectSw.elapsedMilliseconds}ms)',
       );
 
-      // 先用已知规则（含手动静态规则）恢复隧道，再扫描刷新。
+      // 先用已知规则（含手动静态规则）恢复隧道，再进入扫描阶段。
+      // 直接从 connecting -> scanning -> online，避免 online -> scanning -> online
+      // 来回切换导致界面顶部卡片闪烁。
       _seedTunnelsFromRules();
-      _setStateFor(epoch, 'online');
+      _setStateFor(epoch, 'scanning');
       await _syncTunnels();
       if (_stopped || _isStale(epoch)) return;
       _startTicker();
       unawaited(_watch(client));
 
-      _setStateFor(epoch, 'scanning');
       try {
         await _scan();
         if (_stopped || _isStale(epoch)) return;

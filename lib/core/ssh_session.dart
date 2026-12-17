@@ -197,7 +197,11 @@ class SshSession extends ChangeNotifier {
   Timer? _stallWatchdog;
   static const Duration _stallTimeout = Duration(seconds: 85);
 
-  bool get isOnline => state == LinkState.online;
+  /// SSH 连接已建立（扫描端口阶段 SSH 与已有隧道同样处于在线状态，
+  /// 将 scanning 计入 isOnline 可彻底避免扫描时 Header / 托盘 / 波形图闪烁）。
+  bool get isOnline => state == LinkState.online || state == LinkState.scanning;
+  bool get isScanning => state == LinkState.scanning;
+  bool get isConnecting => state == LinkState.connecting;
   bool get isBusy =>
       state == LinkState.connecting || state == LinkState.scanning;
   bool get isActive => state != LinkState.idle;
@@ -305,7 +309,7 @@ class SshSession extends ChangeNotifier {
   }
 
   Future<void> rescan() async {
-    if (!isOnline) return;
+    if (state != LinkState.online) return;
     if (!isLoopbackBind(profile.localBindAddress)) {
       invalidateLanIpCache();
     }

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../core/net_info.dart';
 import '../core/ssh_session.dart';
 import '../theme.dart';
 
@@ -343,6 +344,21 @@ class InfoBadge extends StatelessWidget {
   }
 }
 
+/// 响应式本机局域网 IP 构建器：刷新时保留旧值不闪烁。
+class LanIpBuilder extends StatelessWidget {
+  const LanIpBuilder({super.key, required this.builder});
+
+  final Widget Function(BuildContext context, String? lanIp) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String?>(
+      valueListenable: lanIpv4Notifier,
+      builder: (context, ip, _) => builder(context, ip),
+    );
+  }
+}
+
 /// 实时双通道流量波形图（上传 + 下载）。
 ///
 /// 使用 [CustomPainter] 与 [RepaintBoundary] 隔离重绘区域，不引入第三方图表库，
@@ -352,26 +368,53 @@ class TrafficSparkline extends StatelessWidget {
     super.key,
     required this.samples,
     this.height = 46,
+    this.showPeak = false,
   });
 
   final List<TrafficSample> samples;
   final double height;
+  final bool showPeak;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    var peak = 0;
+    if (showPeak) {
+      for (final s in samples) {
+        if (s.upPerSec > peak) peak = s.upPerSec;
+        if (s.downPerSec > peak) peak = s.downPerSec;
+      }
+    }
     return SizedBox(
       height: height,
       width: double.infinity,
-      child: RepaintBoundary(
-        child: CustomPaint(
-          painter: _SparklinePainter(
-            samples: samples,
-            upColor: p.brand,
-            downColor: p.accent,
-            gridColor: p.outline,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _SparklinePainter(
+                  samples: samples,
+                  upColor: p.brand,
+                  downColor: p.accent,
+                  gridColor: p.outline,
+                ),
+              ),
+            ),
           ),
-        ),
+          if (showPeak && peak > 0)
+            Positioned(
+              right: 2,
+              top: 0,
+              child: Text(
+                '峰值 ${formatSpeed(peak)}',
+                style: AppTheme.monoStyle(
+                  fontSize: 9.5,
+                  color: p.textDim.withValues(alpha: 0.8),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

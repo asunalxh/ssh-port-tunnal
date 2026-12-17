@@ -20,59 +20,61 @@ class SettingsPage extends StatelessWidget {
     final controller = context.watch<AppController>();
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
-      body: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 740),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
-            children: [
-              _Section(
-                title: '外观',
-                icon: Icons.palette_outlined,
-                child: _appearance(context, controller),
-              ),
-              _Section(
-                title: '启动',
-                icon: Icons.rocket_launch_outlined,
-                child: _startup(context, controller),
-              ),
-              _Section(
-                title: '端口',
-                icon: Icons.tune_rounded,
-                child: _ports(context, controller),
-              ),
-              _Section(
-                title: '连接',
-                icon: Icons.hub_outlined,
-                child: _connections(context, controller),
-              ),
-              _Section(
-                title: '空闲断开',
-                icon: Icons.timer_outlined,
-                child: _idle(context, controller),
-              ),
-              _Section(
-                title: '安全与信任主机',
-                icon: Icons.verified_user_outlined,
-                child: _knownHosts(context, controller),
-              ),
-              _Section(
-                title: '配置备份',
-                icon: Icons.import_export_rounded,
-                child: _backup(context, controller),
-              ),
-              _Section(
-                title: '更新',
-                icon: Icons.system_update_alt_rounded,
-                child: _UpdateTile(controller: controller),
-              ),
-              _Section(
-                title: '关于',
-                icon: Icons.info_outline_rounded,
-                child: _about(context),
-              ),
-            ],
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 36),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 740),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _Section(
+                  title: '外观',
+                  icon: Icons.palette_outlined,
+                  child: _appearance(context, controller),
+                ),
+                _Section(
+                  title: '启动',
+                  icon: Icons.rocket_launch_outlined,
+                  child: _startup(context, controller),
+                ),
+                _Section(
+                  title: '端口',
+                  icon: Icons.tune_rounded,
+                  child: _ports(context, controller),
+                ),
+                _Section(
+                  title: '连接',
+                  icon: Icons.hub_outlined,
+                  child: _connections(context, controller),
+                ),
+                _Section(
+                  title: '空闲断开',
+                  icon: Icons.timer_outlined,
+                  child: _idle(context, controller),
+                ),
+                _Section(
+                  title: '安全与信任主机',
+                  icon: Icons.verified_user_outlined,
+                  child: _knownHosts(context, controller),
+                ),
+                _Section(
+                  title: '配置备份',
+                  icon: Icons.import_export_rounded,
+                  child: _backup(context, controller),
+                ),
+                _Section(
+                  title: '更新',
+                  icon: Icons.system_update_alt_rounded,
+                  child: _UpdateTile(controller: controller),
+                ),
+                _Section(
+                  title: '关于',
+                  icon: Icons.info_outline_rounded,
+                  child: _about(context),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -114,6 +116,14 @@ class SettingsPage extends StatelessWidget {
                 controller.setThemeMode(value.first),
           ),
         ),
+        const SizedBox(height: 10),
+        _switchRow(
+          context,
+          title: '端口默认使用紧凑列表视图',
+          subtitle: '端口数量较多时单行展示更高效，也可在详情页随时切换',
+          value: controller.compactPortView,
+          onChanged: controller.setCompactPortView,
+        ),
       ],
     );
   }
@@ -123,6 +133,7 @@ class SettingsPage extends StatelessWidget {
   Widget _startup(BuildContext context, AppController controller) {
     final p = context.palette;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isDesktop)
           _switchRow(
@@ -141,14 +152,54 @@ class SettingsPage extends StatelessWidget {
           value: controller.startHeadless,
           onChanged: controller.setStartHeadless,
         ),
-        if (isDesktop)
-          _switchRow(
-            context,
-            title: '关闭窗口时最小化到托盘',
-            subtitle: '否则关闭窗口即退出程序',
-            value: controller.minimizeToTray,
-            onChanged: controller.setMinimizeToTray,
+        if (isDesktop) ...[
+          const SizedBox(height: 12),
+          Text('关闭主窗口时', style: TextStyle(fontSize: 14.5, color: p.text)),
+          const SizedBox(height: 4),
+          Text(
+            '可选择收到系统托盘、转为桌面置顶悬浮窗，或直接退出程序。',
+            style: TextStyle(fontSize: 12, color: p.textDim),
           ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<CloseWindowBehavior>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: CloseWindowBehavior.tray,
+                  label: Text('收到托盘'),
+                  icon: Icon(Icons.visibility_off_outlined, size: 16),
+                ),
+                ButtonSegment(
+                  value: CloseWindowBehavior.floating,
+                  label: Text('悬浮窗'),
+                  icon: Icon(Icons.picture_in_picture_alt_rounded, size: 16),
+                ),
+                ButtonSegment(
+                  value: CloseWindowBehavior.exit,
+                  label: Text('直接退出'),
+                  icon: Icon(Icons.exit_to_app_rounded, size: 16),
+                ),
+              ],
+              selected: {controller.closeBehavior},
+              onSelectionChanged: (value) =>
+                  controller.setCloseBehavior(value.first),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () {
+                Navigator.of(context).pop();
+                controller.setFloatingMode(true);
+              },
+              icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 18),
+              label: const Text('立即切换为桌面悬浮窗'),
+            ),
+          ),
+        ],
         if (!isDesktop)
           Padding(
             padding: const EdgeInsets.only(top: 8),

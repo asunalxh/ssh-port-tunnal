@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 
 /// 判断绑定地址是否只允许本机访问。
 ///
@@ -89,21 +92,24 @@ int _privateIpv4Tier(String ip) {
   return 0;
 }
 
+/// 响应式本机局域网 IPv4 地址。
+///
+/// 刷新期间保留旧值不置空，彻底消除 UI 中 `FutureBuilder` 导致的闪烁。
+final ValueNotifier<String?> lanIpv4Notifier = ValueNotifier<String?>(null);
+
 Future<String?>? _cachedLanIpFuture;
 DateTime? _lastLanLookupAt;
 
 const Duration _lanCacheTtl = Duration(seconds: 30);
 
-/// 手动使局域网 IP 缓存失效（例如网络切换、重连或刷新时调用）。
+/// 使局域网 IP 缓存失效并在后台静默刷新（保留旧值直到新结果返回）。
 void invalidateLanIpCache() {
   _cachedLanIpFuture = null;
   _lastLanLookupAt = null;
+  unawaited(localLanIpv4(forceRefresh: true));
 }
 
-/// 返回一个适合给同一局域网设备使用的本机 IPv4 地址。
-///
-/// 复用 30 秒内的 Future，避免 FutureBuilder 每次 build 反复查询，
-/// 同时在 Wi-Fi 切换后能自动刷新到新的局域网地址。
+/// 返回一个适合给同一局域网设备使用的本机 IPv4 地址，并同步更新 [lanIpv4Notifier]。
 Future<String?> localLanIpv4({bool forceRefresh = false}) {
   final existing = _cachedLanIpFuture;
   final last = _lastLanLookupAt;
@@ -114,7 +120,12 @@ Future<String?> localLanIpv4({bool forceRefresh = false}) {
     return existing;
   }
   _lastLanLookupAt = DateTime.now();
-  final future = _lookupLanIpv4();
+  final future = _lookupLanIpv4().then((ip) {
+    if (lanIpv4Notifier.value != ip) {
+      lanIpv4Notifier.value = ip;
+    }
+    return ip;
+  });
   _cachedLanIpFuture = future;
   return future;
 }

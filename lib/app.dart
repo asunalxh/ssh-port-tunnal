@@ -2,14 +2,20 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/autostart.dart';
+import 'core/net_info.dart';
+import 'core/ssh_session.dart';
 import 'state/controller.dart';
 import 'theme.dart';
+import 'ui/context_menu.dart';
+import 'ui/floating_widget.dart';
 import 'ui/home_page.dart';
+import 'ui/widgets.dart';
 
 /// 主窗口配置。
 ///
@@ -18,7 +24,7 @@ import 'ui/home_page.dart';
 /// 一起重绘，导致最小化 / 最大化 / 关闭按钮不可见。标题栏明暗改由
 /// [WindowManager.setBrightness]（`DWMWA_USE_IMMERSIVE_DARK_MODE`）处理。
 const WindowOptions kWindowOptions = WindowOptions(
-  size: Size(880, 640),
+  size: Size(900, 640),
   minimumSize: Size(700, 520),
   center: true,
   title: 'SSH Tunnal',
@@ -36,7 +42,6 @@ class SshTunnalApp extends StatelessWidget {
 
   final AppController controller;
 
-  // ThemeData 构造成本不低，缓存静态实例避免重复构建。
   static final ThemeData _light = AppTheme.light();
   static final ThemeData _dark = AppTheme.dark();
 
@@ -80,14 +85,18 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
 
   Brightness? _windowBrightness;
   String? _lastTraySignature;
+  Rect? _savedNormalBounds;
+  bool _switchingWindow = false;
 
   @override
   void initState() {
     super.initState();
     _controller = context.read<AppController>();
     _controller.confirmHostKeyChange = _confirmHostKeyChange;
+    _controller.onToggleFloatingMode = _applyFloatingMode;
     if (isDesktop) {
       _controller.addListener(_refreshTrayMenu);
+      lanIpv4Notifier.addListener(_refreshTrayMenu);
       _initDesktop();
     }
   }
@@ -159,7 +168,6 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!isDesktop) return;
-    // 主题切换时同步原生标题栏明暗。
     final brightness = Theme.of(context).brightness;
     if (_windowBrightness == brightness) return;
     _windowBrightness = brightness;
@@ -181,7 +189,97 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     }
   }
 
-  /// 按当前配置与连接状态重建托盘菜单（带轻量签名去重，避免无关状态变化反复重建原生菜单）。
+  // ----------------------------------------------------------- 悬浮窗生命周期
+
+  Future<void> _applyFloatingMode(bool enabled) async {
+    if (!isDesktop || _switchingWindow) return;
+    _switchingWindow = true;
+    try {
+      if (mounted) {
+        // 切换形态时收起任何二级路由/弹窗，避免盖住悬浮窗或残留。
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+      if (enabled) {
+        try {
+          if (await windowManager.isMaximized()) {
+            await windowManager.unmaximize();
+          }
+          _savedNormalBounds = await windowManager.getBounds();
+        } catch (_) {}
+        await windowManager.setTitleBarStyle(
+          TitleBarStyle.hidden,
+          windowButtonVisibility: false,
+        );
+        await windowManager.setMinimumSize(kFloatingCompactSize);
+        await windowManager.setResizable(false);
+        await windowManager.setAlwaysOnTop(true);
+        await windowManager.setSize(kFloatingCompactSize);
+        final savedPos = _controller.store.floatingPosition;
+        if (savedPos != null &&
+            savedPos.$1 >= -20 &&
+            savedPos.$2 >= -20 &&
+            savedPos.$1 < 10000 &&
+            savedPos.$2 < 10000) {
+          await windowManager.setPosition(Offset(savedPos.$1, savedPos.$2));
+        } else {
+          await windowManager.setAlignment(Alignment.topRight);
+        }
+        await windowManager.show();
+        await windowManager.focus();
+        _setActive(true);
+      } else {
+        try {
+          final pos = await windowManager.getPosition();
+          await _controller.store.setFloatingPosition(pos.dx, pos.dy);
+        } catch (_) {}
+        await windowManager.setAlwaysOnTop(false);
+        await windowManager.setTitleBarStyle(TitleBarStyle.normal);
+        await windowManager.setResizable(true);
+        await windowManager.setMinimumSize(kWindowOptions.minimumSize!);
+        final bounds = _savedNormalBounds;
+        if (bounds != null &&
+            bounds.width >= kWindowOptions.minimumSize!.width &&
+            bounds.height >= kWindowOptions.minimumSize!.height) {
+          await windowManager.setBounds(bounds);
+        } else {
+          await windowManager.setSize(kWindowOptions.size!);
+          await windowManager.center();
+        }
+        if (_windowBrightness != null) {
+          // Windows 切换标题栏样式后可能重置 DWM 深浅色，这里重新同步。
+          await windowManager
+              .setBrightness(_windowBrightness!)
+              .catchError((Object _) {});
+        }
+        await windowManager.show();
+        await windowManager.focus();
+        _setActive(true);
+      }
+      _refreshTrayMenu(force: true);
+    } catch (_) {
+      // 测试环境或不支持部分窗口能力的平台安全忽略。
+    } finally {
+      _switchingWindow = false;
+    }
+  }
+
+  Future<void> _onFloatingExpandedChanged(bool expanded) async {
+    if (!isDesktop || !_controller.floatingMode) return;
+    try {
+      await windowManager.setSize(
+        expanded ? kFloatingExpandedSize : kFloatingCompactSize,
+      );
+    } catch (_) {}
+  }
+
+  // ----------------------------------------------------------- 升级版托盘右键菜单
+
+  /// 构建升级版系统托盘右键菜单：
+  /// - 顶部状态概览行
+  /// - 显示主界面 / 悬浮窗模式切换
+  /// - 节点子菜单（每节点嵌套启停、重扫、复制 SSH 命令、以及活动端口一键复制）
+  /// - 全局活动端口速查（一键复制地址 + 浏览器直接打开）
+  /// - 全部连接 / 全部断开 / 全部重扫 / 复制本机局域网 IP / 退出
   void _refreshTrayMenu({bool force = false}) {
     if (!isDesktop) return;
     final sessions = _controller.sessions;
@@ -189,9 +287,23 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     final anyActive = _controller.anyActive;
     final activeTunnels = _controller.activeTunnelCount;
     final total = sessions.length;
+    final floating = _controller.floatingMode;
+    final lanIp = lanIpv4Notifier.value;
 
-    final sig = '$total|$online|$anyActive|$activeTunnels|'
-        '${sessions.map((s) => '${s.profile.id}:${s.profile.name}:${s.isActive}').join(',')}';
+    final sigBuf = StringBuffer()
+      ..write('$total|$online|$anyActive|$activeTunnels|$floating|$lanIp|');
+    for (final s in sessions) {
+      sigBuf.write(
+        '${s.profile.id}:${s.profile.name}:${s.state.name}:${s.profile.localBindAddress}:',
+      );
+      for (final t in s.tunnels) {
+        if (t.active) {
+          sigBuf.write('${t.remotePort}=${t.localPort}/${t.alias ?? ''},');
+        }
+      }
+      sigBuf.write(';');
+    }
+    final sig = sigBuf.toString();
     if (!force && sig == _lastTraySignature) return;
     _lastTraySignature = sig;
 
@@ -200,38 +312,162 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
         : 'SSH Tunnal';
     trayManager.setToolTip(tooltip).catchError((Object _) {});
 
+    String stateDot(LinkState st) {
+      switch (st) {
+        case LinkState.online:
+          return '●';
+        case LinkState.connecting:
+        case LinkState.scanning:
+        case LinkState.retrying:
+          return '◐';
+        case LinkState.error:
+          return '✕';
+        case LinkState.idle:
+          return '○';
+      }
+    }
+
+    String tunnelAddr(SshSession s, TunnelRuntime t) {
+      final lan = !isLoopbackBind(s.profile.localBindAddress);
+      return '${lan ? (lanIp ?? '0.0.0.0') : '127.0.0.1'}:${t.localPort}';
+    }
+
+    // 节点子菜单：每个节点带二级快捷菜单（启停 / 重扫 / 复制 SSH / 活动端口）
     final nodeItems = <MenuItem>[
       if (sessions.isEmpty)
-        MenuItem(label: '暂无连接', disabled: true)
+        MenuItem(label: '暂无连接配置', disabled: true)
       else
         for (final session in sessions)
-          MenuItem.checkbox(
-            key: 'node:${session.profile.id}',
-            label: session.profile.name,
-            checked: session.isActive,
-            onClick: (item) {
-              final connect = !session.isActive;
-              item.checked = connect;
-              if (connect) {
-                session.connect();
-              } else {
-                session.disconnect();
-              }
-            },
+          MenuItem.submenu(
+            label:
+                '${stateDot(session.state)} ${session.profile.name}'
+                '${session.activeTunnels > 0 ? ' (${session.activeTunnels})' : ''}',
+            submenu: Menu(
+              items: [
+                MenuItem(
+                  label: session.isActive ? '断开连接' : '立即连接',
+                  onClick: (_) {
+                    if (session.isActive) {
+                      session.disconnect();
+                    } else {
+                      session.connect();
+                    }
+                  },
+                ),
+                MenuItem(
+                  label: '重新扫描端口',
+                  disabled: session.state != LinkState.online,
+                  onClick: (_) => session.rescan(),
+                ),
+                MenuItem(
+                  label: '复制 SSH 登录命令',
+                  onClick: (_) {
+                    Clipboard.setData(
+                      ClipboardData(text: buildSshCommand(session.profile)),
+                    );
+                  },
+                ),
+                if (session.tunnels.any((t) => t.active)) ...[
+                  MenuItem.separator(),
+                  for (final t
+                      in session.tunnels.where((t) => t.active).take(12))
+                    MenuItem(
+                      label:
+                          '复制 ${tunnelAddr(session, t)}'
+                          '${(t.alias ?? t.process) != null ? '  (${t.alias ?? t.process})' : ''}',
+                      onClick: (_) {
+                        Clipboard.setData(
+                          ClipboardData(text: tunnelAddr(session, t)),
+                        );
+                      },
+                    ),
+                ],
+              ],
+            ),
           ),
     ];
 
+    // 全局活动端口速查 + 浏览器打开
+    final allActive = <({SshSession s, TunnelRuntime t})>[];
+    for (final s in sessions) {
+      for (final t in s.tunnels) {
+        if (t.active) allActive.add((s: s, t: t));
+      }
+    }
+    allActive.sort((a, b) {
+      if (a.t.pinned != b.t.pinned) return a.t.pinned ? -1 : 1;
+      return a.t.localPort.compareTo(b.t.localPort);
+    });
+
+    final statusHeader = online > 0
+        ? '● 在线 $online/$total 节点 · $activeTunnels 活动隧道'
+        : (anyActive ? '◐ 正在连接…' : '○ 未连接（共 $total 个节点）');
+
     final menu = Menu(
       items: [
+        MenuItem(label: statusHeader, disabled: true),
+        MenuItem.separator(),
         MenuItem(key: 'show', label: '显示主界面'),
+        MenuItem.checkbox(
+          key: 'floating',
+          label: '悬浮窗模式',
+          checked: floating,
+          onClick: (_) => _controller.setFloatingMode(!_controller.floatingMode),
+        ),
         MenuItem.separator(),
         MenuItem.submenu(
           label: total == 0 ? '节点' : '节点（在线 $online/$total）',
           submenu: Menu(items: nodeItems),
         ),
+        if (allActive.isNotEmpty)
+          MenuItem.submenu(
+            label: '快捷复制端口（${allActive.length}）',
+            submenu: Menu(
+              items: [
+                for (final item in allActive.take(16))
+                  MenuItem(
+                    label:
+                        '${tunnelAddr(item.s, item.t)}  ·  ${item.t.alias ?? item.t.process ?? item.s.profile.name}',
+                    onClick: (_) {
+                      Clipboard.setData(
+                        ClipboardData(text: tunnelAddr(item.s, item.t)),
+                      );
+                    },
+                  ),
+                MenuItem.separator(),
+                MenuItem.submenu(
+                  label: '在浏览器打开…',
+                  submenu: Menu(
+                    items: [
+                      for (final item in allActive.take(12))
+                        MenuItem(
+                          label:
+                              '${browserSchemeForPort(item.t.remotePort)}://127.0.0.1:${item.t.localPort}'
+                              ' (${item.t.alias ?? item.t.process ?? item.s.profile.name})',
+                          onClick: (_) => _launchUrlQuiet(
+                            '${browserSchemeForPort(item.t.remotePort)}://127.0.0.1:${item.t.localPort}',
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         MenuItem.separator(),
         MenuItem(key: 'connect', label: '全部连接', disabled: sessions.isEmpty),
         MenuItem(key: 'disconnect', label: '全部断开', disabled: !anyActive),
+        MenuItem(
+          key: 'rescan_all',
+          label: '全部重新扫描',
+          disabled: online == 0,
+        ),
+        if (lanIp != null)
+          MenuItem(
+            key: 'copy_lan',
+            label: '复制本机局域网 IP ($lanIp)',
+            onClick: (_) => Clipboard.setData(ClipboardData(text: lanIp)),
+          ),
         MenuItem.separator(),
         MenuItem(key: 'exit', label: '退出'),
       ],
@@ -239,10 +475,30 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     trayManager.setContextMenu(menu).catchError((Object _) {});
   }
 
+  Future<void> _launchUrlQuiet(String url) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start(
+          'cmd',
+          <String>['/c', 'start', '', url],
+          mode: ProcessStartMode.detached,
+        );
+      } else if (Platform.isMacOS) {
+        await Process.start('open', <String>[url]);
+      } else if (Platform.isLinux) {
+        await Process.start('xdg-open', <String>[url]);
+      }
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
+    if (_controller.onToggleFloatingMode == _applyFloatingMode) {
+      _controller.onToggleFloatingMode = null;
+    }
     if (isDesktop) {
       _controller.removeListener(_refreshTrayMenu);
+      lanIpv4Notifier.removeListener(_refreshTrayMenu);
       trayManager.removeListener(this);
       windowManager.removeListener(this);
     }
@@ -250,12 +506,10 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   }
 
   @override
-  void onTrayIconMouseDown() => _showWindow();
+  void onTrayIconMouseDown() => _showMainWindow();
 
   @override
   void onTrayIconRightMouseDown() {
-    // Windows 上 TrackPopupMenu 之前必须先把窗口设为前台，否则点击其它
-    // 地方时菜单不会自动关闭（焦点丢失后仍停留）。
     // ignore: deprecated_member_use
     trayManager.popUpContextMenu(bringAppToFront: true);
   }
@@ -264,11 +518,13 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   void onTrayMenuItemClick(MenuItem menuItem) {
     switch (menuItem.key) {
       case 'show':
-        _showWindow();
+        _showMainWindow();
       case 'connect':
         _controller.connectAll();
       case 'disconnect':
         _controller.disconnectAll();
+      case 'rescan_all':
+        _controller.rescanAllOnline();
       case 'exit':
         _exit();
     }
@@ -276,11 +532,21 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
 
   @override
   void onWindowClose() {
-    if (_controller.minimizeToTray) {
-      _setActive(false);
-      windowManager.hide();
-    } else {
-      _exit();
+    if (_controller.floatingMode) {
+      if (_controller.closeBehavior == CloseWindowBehavior.exit) {
+        _exit();
+      } else {
+        _hideToTray();
+      }
+      return;
+    }
+    switch (_controller.closeBehavior) {
+      case CloseWindowBehavior.tray:
+        _hideToTray();
+      case CloseWindowBehavior.floating:
+        _controller.setFloatingMode(true);
+      case CloseWindowBehavior.exit:
+        _exit();
     }
   }
 
@@ -288,7 +554,10 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   void onWindowFocus() => _setActive(true);
 
   @override
-  void onWindowBlur() => _setActive(false);
+  void onWindowBlur() {
+    // 悬浮窗置顶时仍保持可见，仅在普通窗口失焦时关闭 TickerMode。
+    if (!_controller.floatingMode) _setActive(false);
+  }
 
   @override
   void onWindowMinimize() => _setActive(false);
@@ -300,13 +569,30 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
     if (appActive.value != value) appActive.value = value;
   }
 
-  Future<void> _showWindow() async {
+  Future<void> _hideToTray() async {
+    _setActive(false);
+    try {
+      await windowManager.hide();
+    } catch (_) {}
+  }
+
+  Future<void> _showMainWindow() async {
+    if (_controller.floatingMode) {
+      await _controller.setFloatingMode(false);
+      return;
+    }
     await windowManager.show();
     await windowManager.focus();
     _setActive(true);
   }
 
   Future<void> _exit() async {
+    try {
+      if (_controller.floatingMode) {
+        final pos = await windowManager.getPosition();
+        await _controller.store.setFloatingPosition(pos.dx, pos.dy);
+      }
+    } catch (_) {}
     try {
       await windowManager.hide();
     } catch (_) {}
@@ -323,5 +609,20 @@ class _ShellState extends State<_Shell> with TrayListener, WindowListener {
   }
 
   @override
-  Widget build(BuildContext context) => const HomePage();
+  Widget build(BuildContext context) {
+    return Selector<AppController, bool>(
+      selector: (_, c) => c.floatingMode,
+      builder: (context, floating, _) {
+        if (floating) {
+          return FloatingOverlayView(
+            onRestoreMain: () => _controller.setFloatingMode(false),
+            onExpandedChanged: _onFloatingExpandedChanged,
+            onHideToTray: _hideToTray,
+            onExit: _exit,
+          );
+        }
+        return const HomePage();
+      },
+    );
+  }
 }

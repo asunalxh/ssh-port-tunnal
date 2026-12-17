@@ -1,12 +1,13 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
+import '../core/autostart.dart';
 import '../core/net_info.dart';
 import '../core/ssh_session.dart';
 import '../models.dart';
+import '../state/controller.dart';
 import '../theme.dart';
+import 'context_menu.dart';
 import 'logs_sheet.dart';
 import 'widgets.dart';
 
@@ -45,10 +46,14 @@ class DetailPage extends StatelessWidget {
                 onSelected: (value) {
                   if (value == 'edit') onEdit();
                   if (value == 'duplicate') onDuplicate?.call();
+                  if (value == 'ssh') {
+                    copyTextWithFeedback(context, buildSshCommand(profile));
+                  }
                   if (value == 'delete') onDelete();
                 },
                 itemBuilder: (context) => [
                   const PopupMenuItem(value: 'edit', child: Text('编辑连接')),
+                  const PopupMenuItem(value: 'ssh', child: Text('复制 SSH 命令')),
                   if (onDuplicate != null)
                     const PopupMenuItem(value: 'duplicate', child: Text('复制连接')),
                   const PopupMenuItem(value: 'delete', child: Text('删除连接')),
@@ -69,9 +74,14 @@ class DetailPage extends StatelessWidget {
   }
 }
 
-enum _PortFilter { all, active, enabled, pinned, error }
+enum _PortFilter { all, active, enabled, pinned, manual, error }
 
-/// 可复用的节点详情面板（桌面宽屏右侧直接嵌入，窄屏由 [DetailPage] 包裹）。
+/// 可复用的节点详情控制台（宽屏右侧嵌入，窄屏由 [DetailPage] 包裹）。
+///
+/// 全程采用无闪烁设计：
+/// - `isOnline` 在扫描端口阶段保持 true，避免 Header 渐变和指标卡来回闪动；
+/// - 局域网 IP 走响应式 [LanIpBuilder]，刷新时保留旧值不闪空；
+/// - 流量波形与状态栏采用稳定占位，连接瞬间零跳动。
 class DetailPane extends StatefulWidget {
   const DetailPane({
     super.key,
@@ -96,6 +106,7 @@ class _DetailPaneState extends State<DetailPane> {
   final TextEditingController _search = TextEditingController();
   String _query = '';
   _PortFilter _filter = _PortFilter.all;
+  bool _localCompactFallback = false;
 
   @override
   void didUpdateWidget(DetailPane oldWidget) {
@@ -113,6 +124,14 @@ class _DetailPaneState extends State<DetailPane> {
     super.dispose();
   }
 
+  AppController? _maybeController(BuildContext context) {
+    try {
+      return context.watch<AppController>();
+    } catch (_) {
+      return null;
+    }
+  }
+
   List<TunnelRuntime> _visibleTunnels(SshSession session) {
     final q = _query.trim().toLowerCase();
     final list = session.tunnels.where((t) {
@@ -123,6 +142,8 @@ class _DetailPaneState extends State<DetailPane> {
           if (!t.enabled) return false;
         case _PortFilter.pinned:
           if (!t.pinned) return false;
+        case _PortFilter.manual:
+          if (!t.manual) return false;
         case _PortFilter.error:
           if (t.error == null) return false;
         case _PortFilter.all:
@@ -136,7 +157,6 @@ class _DetailPaneState extends State<DetailPane> {
           t.remoteHost.toLowerCase().contains(q);
     }).toList();
 
-    // 置顶优先，其次按远端端口升序。
     list.sort((a, b) {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       return a.remotePort.compareTo(b.remotePort);
@@ -146,7 +166,10 @@ class _DetailPaneState extends State<DetailPane> {
 
   @override
   Widget build(BuildContext context) {
+    final controller = _maybeController(context);
+    final compactView = controller?.compactPortView ?? _localCompactFallback;
     final session = widget.session;
+
     return ListenableBuilder(
       listenable: session,
       builder: (context, _) {
@@ -154,18 +177,16 @@ class _DetailPaneState extends State<DetailPane> {
         return ListView(
           padding: EdgeInsets.fromLTRB(
             widget.embedded ? 22 : 16,
-            widget.embedded ? 16 : 4,
+            widget.embedded ? 16 : 6,
             widget.embedded ? 22 : 16,
             36,
           ),
           children: [
-            _header(context, session),
-            const SizedBox(height: 14),
+            _header(context, session, controller),
+            const SizedBox(height: 12),
             _telemetry(context, session),
-            const SizedBox(height: 14),
-            _actions(context, session),
-            const SizedBox(height: 22),
-            _sectionTitle(context, session),
+            const SizedBox(height: 20),
+            _sectionTitle(context, session, controller, compactView),
             if (session.tunnels.length >= 3 ||
                 _query.isNotEmpty ||
                 _filter != _PortFilter.all) ...[
@@ -173,22 +194,45 @@ class _DetailPaneState extends State<DetailPane> {
               _filterBar(context, session),
             ],
             const SizedBox(height: 12),
-            ..._tunnelList(context, session, filtered),
+            ..._tunnelList(context, session, controller, filtered, compactView),
           ],
         );
       },
     );
   }
 
-  Widget _header(BuildContext context, SshSession session) {
+  Widget _header(
+    BuildContext context,
+    SshSession session,
+    AppController? controller,
+  ) {
     final p = context.palette;
     final profile = session.profile;
+    final connected = session.isOnline || session.isBusy;
     final color = linkStateColor(session.state, p);
     final lanEnabled = !isLoopbackBind(profile.localBindAddress);
 
-    return GlassCard(
-      highlight: session.isOnline,
+    return Container(
       padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: session.isOnline
+              ? p.success.withValues(alpha: p.isDark ? 0.42 : 0.36)
+              : session.state == LinkState.error
+                  ? p.danger.withValues(alpha: 0.45)
+                  : p.outline,
+        ),
+        boxShadow: [
+          if (!p.isDark)
+            BoxShadow(
+              color: p.shadow,
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+        ],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -198,7 +242,7 @@ class _DetailPaneState extends State<DetailPane> {
                 label: profile.name,
                 seed: profile.id,
                 heroTag: widget.embedded ? null : 'avatar-${profile.id}',
-                size: 48,
+                size: 46,
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -213,7 +257,7 @@ class _DetailPaneState extends State<DetailPane> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 17.5,
+                              fontSize: 17,
                               fontWeight: AppWeight.bold,
                               color: p.text,
                             ),
@@ -222,48 +266,83 @@ class _DetailPaneState extends State<DetailPane> {
                         const SizedBox(width: 8),
                         StatusDot(
                           color: color,
-                          size: 10,
+                          size: 9.5,
                           pulsing: session.state != LinkState.idle &&
                               session.state != LinkState.error,
                         ),
                       ],
                     ),
                     const SizedBox(height: 3),
-                    Text(
-                      '${profile.username}@${profile.host}:${profile.port}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTheme.monoStyle(fontSize: 12, color: p.textDim),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(5),
+                      onTap: () => copyTextWithFeedback(
+                        context,
+                        buildSshCommand(profile),
+                        message: '已复制 SSH 登录命令',
+                      ),
+                      child: Text(
+                        '${profile.username}@${profile.host}:${profile.port}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.monoStyle(
+                          fontSize: 12,
+                          color: p.textDim,
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
               if (widget.embedded) ...[
-                IconButton(
-                  tooltip: '诊断日志',
-                  onPressed: () => LogsSheet.show(context, session),
-                  icon: Icon(Icons.terminal_rounded, size: 19, color: p.textDim),
+                const SizedBox(width: 8),
+                if (isDesktop && controller != null)
+                  _iconBtn(
+                    context,
+                    icon: Icons.picture_in_picture_alt_rounded,
+                    tooltip: '切换为桌面悬浮窗',
+                    onTap: () => controller.setFloatingMode(true),
+                  ),
+                const SizedBox(width: 4),
+                _iconBtn(
+                  context,
+                  icon: Icons.terminal_rounded,
+                  tooltip: '查看诊断日志',
+                  onTap: () => LogsSheet.show(context, session),
                 ),
-                IconButton(
+                const SizedBox(width: 4),
+                _iconBtn(
+                  context,
+                  icon: Icons.edit_outlined,
                   tooltip: '编辑连接',
-                  onPressed: widget.onEdit,
-                  icon: Icon(Icons.edit_outlined, size: 19, color: p.textDim),
+                  onTap: widget.onEdit,
                 ),
                 PopupMenuButton<String>(
+                  tooltip: '更多操作',
                   icon: Icon(
                     Icons.more_horiz_rounded,
                     size: 20,
                     color: p.textDim,
                   ),
                   onSelected: (value) {
-                    if (value == 'duplicate') widget.onDuplicate?.call();
-                    if (value == 'delete') widget.onDelete();
+                    switch (value) {
+                      case 'ssh':
+                        copyTextWithFeedback(
+                          context,
+                          buildSshCommand(profile),
+                          message: '已复制 SSH 登录命令',
+                        );
+                      case 'duplicate':
+                        widget.onDuplicate?.call();
+                      case 'delete':
+                        widget.onDelete();
+                    }
                   },
-                  itemBuilder: (context) => [
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'ssh', child: Text('复制 SSH 命令')),
                     if (widget.onDuplicate != null)
                       const PopupMenuItem(
                         value: 'duplicate',
-                        child: Text('复制连接'),
+                        child: Text('复制节点配置'),
                       ),
                     const PopupMenuItem(value: 'delete', child: Text('删除连接')),
                   ],
@@ -272,103 +351,158 @@ class _DetailPaneState extends State<DetailPane> {
             ],
           ),
           const SizedBox(height: 12),
-          // 元信息徽标行（认证方式、局域网、定时扫描、实时延迟、在线时长）
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
+          // 第二行：主控操作栏 + 稳定元信息（任意窗口宽度下均宽敞不拥挤）
+          Row(
             children: [
-              InfoBadge(
-                label: profile.authMode == AuthMode.key ? '私钥认证' : '密码认证',
-                icon: profile.authMode == AuthMode.key
-                    ? Icons.key_rounded
-                    : Icons.password_rounded,
-                color: p.textDim,
-              ),
-              if (lanEnabled)
-                FutureBuilder<String?>(
-                  future: localLanIpv4(),
-                  builder: (context, snapshot) {
-                    final ip = snapshot.data;
-                    return InfoBadge(
-                      label: ip == null ? '局域网已开' : 'LAN $ip',
-                      icon: Icons.lan_outlined,
-                      color: p.accent,
-                      onTap: ip == null
-                          ? null
-                          : () {
-                              Clipboard.setData(ClipboardData(text: ip));
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('已复制本机局域网 IP：$ip'),
-                                  duration: const Duration(milliseconds: 1200),
-                                ),
-                              );
-                            },
-                    );
-                  },
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor:
+                      connected ? p.danger.withValues(alpha: 0.14) : p.brand,
+                  foregroundColor: connected ? p.danger : Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 11,
+                  ),
                 ),
-              if (profile.autoScanIntervalSeconds > 0)
-                InfoBadge(
-                  label: '每 ${profile.autoScanIntervalSeconds}s 扫描',
-                  icon: Icons.autorenew_rounded,
-                  color: p.brand,
-                ),
-              ValueListenableBuilder<int>(
-                valueListenable: session.traffic,
-                builder: (context, _, __) {
-                  final rtt = session.rttMs;
-                  final since = session.connectedAt;
-                  return Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      if (session.isOnline && rtt != null)
-                        InfoBadge(
-                          label: '${rtt}ms',
-                          icon: Icons.speed_rounded,
-                          color: rttColor(rtt, p),
-                        ),
-                      if (session.isOnline && since != null)
-                        InfoBadge(
-                          label: formatUptime(since),
-                          icon: Icons.schedule_rounded,
-                          color: p.success,
-                        ),
-                    ],
-                  );
+                onPressed: () {
+                  if (connected) {
+                    session.disconnect();
+                  } else {
+                    session.connect();
+                  }
                 },
+                icon: Icon(
+                  connected ? Icons.link_off_rounded : Icons.bolt_rounded,
+                  size: 17,
+                ),
+                label: Text(connected ? '断开' : '连接'),
+              ),
+              const SizedBox(width: 8),
+              _iconBtn(
+                context,
+                icon: Icons.refresh_rounded,
+                tooltip: '重新扫描端口 (Ctrl+R)',
+                spinning: session.isBusy,
+                onTap:
+                    session.state == LinkState.online ? session.rescan : null,
+              ),
+              const SizedBox(width: 6),
+              _iconBtn(
+                context,
+                icon: Icons.add_link_rounded,
+                tooltip: '手动添加转发端口',
+                onTap: () => _addManualPort(context, session),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    InfoBadge(
+                      label: linkStateLabel(session.state),
+                      color: color,
+                    ),
+                    InfoBadge(
+                      label: profile.authMode == AuthMode.key ? '私钥' : '密码',
+                      icon: profile.authMode == AuthMode.key
+                          ? Icons.key_rounded
+                          : Icons.password_rounded,
+                      color: p.textDim,
+                    ),
+                    if (lanEnabled)
+                      LanIpBuilder(
+                        builder: (context, ip) => InfoBadge(
+                          label: ip == null ? '局域网已开' : 'LAN $ip',
+                          icon: Icons.lan_outlined,
+                          color: p.accent,
+                          onTap: ip == null
+                              ? null
+                              : () => copyTextWithFeedback(
+                                    context,
+                                    ip,
+                                    message: '已复制本机局域网 IP：$ip',
+                                  ),
+                        ),
+                      ),
+                    if (profile.autoScanIntervalSeconds > 0)
+                      InfoBadge(
+                        label: '${profile.autoScanIntervalSeconds}s 扫描',
+                        icon: Icons.autorenew_rounded,
+                        color: p.brand,
+                      ),
+                    ValueListenableBuilder<int>(
+                      valueListenable: session.traffic,
+                      builder: (context, _, __) {
+                        final rtt = session.rttMs;
+                        final since = session.connectedAt;
+                        if (!session.isOnline) return const SizedBox.shrink();
+                        return Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            if (rtt != null)
+                              InfoBadge(
+                                label: '${rtt}ms',
+                                icon: Icons.speed_rounded,
+                                color: rttColor(rtt, p),
+                              ),
+                            if (since != null)
+                              InfoBadge(
+                                label: formatUptime(since),
+                                icon: Icons.schedule_rounded,
+                                color: p.success,
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  child: Align(
-                    key: ValueKey('${session.state}-${session.message}'),
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      session.message ?? linkStateLabel(session.state),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: color,
-                        fontWeight: session.state == LinkState.error
-                            ? AppWeight.bold
-                            : AppWeight.regular,
-                      ),
+          if (session.message != null ||
+              session.lastScanAt != null ||
+              session.hostKeyRejected) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    session.message ??
+                        (session.isScanning ? '正在扫描远端监听端口…' : '隧道运行正常'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: session.state == LinkState.error
+                          ? p.danger
+                          : (session.message != null ? color : p.textDim),
                     ),
                   ),
                 ),
-              ),
-              if (session.lastScanAt != null)
-                Text(
-                  '上次扫描 ${formatRelativeTime(session.lastScanAt!)}',
-                  style: TextStyle(fontSize: 11.5, color: p.textDim),
+                if (session.lastScanAt != null)
+                  Text(
+                    '上次扫描 ${formatRelativeTime(session.lastScanAt!)}',
+                    style: TextStyle(fontSize: 11.5, color: p.textDim),
+                  ),
+              ],
+            ),
+          ],
+          if (session.hostKeyRejected)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: session.retrustHostKey,
+                  icon: const Icon(Icons.shield_outlined, size: 17),
+                  label: const Text('重新信任主机并连接'),
                 ),
-            ],
-          ),
+              ),
+            ),
         ],
       ),
     );
@@ -379,18 +513,24 @@ class _DetailPaneState extends State<DetailPane> {
     return ValueListenableBuilder<int>(
       valueListenable: session.traffic,
       builder: (context, _, __) {
-        return GlassCard(
+        return Container(
           padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: p.outline),
+          ),
           child: Column(
             children: [
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final compact = constraints.maxWidth < 460;
+                  final compact = constraints.maxWidth < 480;
                   final pills = [
                     StatPill(
                       label: '转发中',
-                      value: '${session.activeTunnels}/${session.tunnels.length}',
-                      subtitle: '${session.activeConnections} 活动连接',
+                      value:
+                          '${session.activeTunnels}/${session.tunnels.length}',
+                      subtitle: '${session.activeConnections} 活跃连接',
                       icon: Icons.hub_rounded,
                       color: session.activeTunnels > 0 ? p.success : p.textDim,
                       compact: compact,
@@ -422,10 +562,13 @@ class _DetailPaneState extends State<DetailPane> {
                   );
                 },
               ),
-              if (session.isOnline || session.trafficHistory.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                TrafficSparkline(samples: session.trafficHistory, height: 38),
-              ],
+              const SizedBox(height: 10),
+              // 始终保留稳定高度的波形区，避免连接/断开时整个页面上下跳动。
+              TrafficSparkline(
+                samples: session.trafficHistory,
+                height: 40,
+                showPeak: true,
+              ),
             ],
           ),
         );
@@ -433,69 +576,7 @@ class _DetailPaneState extends State<DetailPane> {
     );
   }
 
-  Widget _actions(BuildContext context, SshSession session) {
-    final p = context.palette;
-    final connected = session.isOnline || session.isBusy;
-    return Column(
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                style: connected
-                    ? FilledButton.styleFrom(
-                        backgroundColor: p.danger.withValues(alpha: 0.16),
-                        foregroundColor: p.danger,
-                      )
-                    : null,
-                onPressed: () {
-                  if (connected) {
-                    session.disconnect();
-                  } else {
-                    session.connect();
-                  }
-                },
-                icon: Icon(
-                  connected ? Icons.link_off_rounded : Icons.bolt_rounded,
-                  size: 19,
-                ),
-                label: Text(connected ? '断开' : '连接'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            _squareAction(
-              context,
-              icon: Icons.refresh_rounded,
-              tooltip: '重新扫描端口',
-              spinning: session.isBusy,
-              onTap: session.isOnline ? session.rescan : null,
-            ),
-            const SizedBox(width: 8),
-            _squareAction(
-              context,
-              icon: Icons.add_link_rounded,
-              tooltip: '手动添加转发端口',
-              onTap: () => _addManualPort(context, session),
-            ),
-          ],
-        ),
-        if (session.hostKeyRejected)
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: session.retrustHostKey,
-                icon: const Icon(Icons.shield_outlined, size: 18),
-                label: const Text('重新信任主机并连接'),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _squareAction(
+  Widget _iconBtn(
     BuildContext context, {
     required IconData icon,
     required String tooltip,
@@ -505,24 +586,25 @@ class _DetailPaneState extends State<DetailPane> {
     final p = context.palette;
     return Tooltip(
       message: tooltip,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+      child: Container(
         decoration: BoxDecoration(
-          color: onTap == null ? p.surfaceHigh : p.surface,
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(
-            color: onTap == null ? p.outline : p.outlineStrong,
-          ),
+          color: p.surfaceHigh,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: p.outline),
         ),
         child: IconButton(
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
           onPressed: onTap,
           icon: AnimatedRotation(
             turns: spinning ? 1 : 0,
             duration: const Duration(milliseconds: 900),
             child: Icon(
               icon,
-              color: onTap == null ? p.textDim.withValues(alpha: 0.5) : p.text,
-              size: 20,
+              size: 18,
+              color: onTap == null
+                  ? p.textDim.withValues(alpha: 0.4)
+                  : p.text,
             ),
           ),
         ),
@@ -530,10 +612,17 @@ class _DetailPaneState extends State<DetailPane> {
     );
   }
 
-  Widget _sectionTitle(BuildContext context, SshSession session) {
+  Widget _sectionTitle(
+    BuildContext context,
+    SshSession session,
+    AppController? controller,
+    bool compactView,
+  ) {
     final p = context.palette;
     final allEnabled =
         session.tunnels.isNotEmpty && session.tunnels.every((t) => t.enabled);
+    final activeList = session.tunnels.where((t) => t.active).toList();
+
     return Row(
       children: [
         Text(
@@ -550,6 +639,50 @@ class _DetailPaneState extends State<DetailPane> {
           style: TextStyle(fontSize: 12, color: p.textDim),
         ),
         const Spacer(),
+        if (activeList.isNotEmpty)
+          Tooltip(
+            message: '复制全部活动端口地址',
+            child: IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                final lanEnabled =
+                    !isLoopbackBind(session.profile.localBindAddress);
+                final host =
+                    lanEnabled ? (lanIpv4Notifier.value ?? '0.0.0.0') : '127.0.0.1';
+                final lines = activeList.map((t) {
+                  final name = t.alias ?? t.process ?? 'port-${t.remotePort}';
+                  return '$name: $host:${t.localPort}';
+                }).join('\n');
+                copyTextWithFeedback(
+                  context,
+                  lines,
+                  message: '已复制 ${activeList.length} 个活动端口地址',
+                );
+              },
+              icon: Icon(Icons.copy_all_rounded, size: 18, color: p.textDim),
+            ),
+          ),
+        if (session.tunnels.isNotEmpty)
+          Tooltip(
+            message: compactView ? '切换为卡片网格视图' : '切换为紧凑列表视图',
+            child: IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                if (controller != null) {
+                  controller.setCompactPortView(!compactView);
+                } else {
+                  setState(() => _localCompactFallback = !_localCompactFallback);
+                }
+              },
+              icon: Icon(
+                compactView
+                    ? Icons.grid_view_rounded
+                    : Icons.view_list_rounded,
+                size: 18,
+                color: p.textDim,
+              ),
+            ),
+          ),
         if (session.tunnels.isNotEmpty)
           TextButton(
             onPressed: () => session.setAllEnabled(!allEnabled),
@@ -562,6 +695,7 @@ class _DetailPaneState extends State<DetailPane> {
   Widget _filterBar(BuildContext context, SshSession session) {
     final p = context.palette;
     final pinnedCount = session.tunnels.where((t) => t.pinned).length;
+    final manualCount = session.tunnels.where((t) => t.manual).length;
     final errorCount = session.errorTunnels;
 
     return Column(
@@ -599,6 +733,7 @@ class _DetailPaneState extends State<DetailPane> {
             _chip('运行中', _PortFilter.active),
             _chip('已开启', _PortFilter.enabled),
             if (pinnedCount > 0) _chip('置顶 ($pinnedCount)', _PortFilter.pinned),
+            if (manualCount > 0) _chip('手动 ($manualCount)', _PortFilter.manual),
             if (errorCount > 0)
               _chip('异常 ($errorCount)', _PortFilter.error, danger: true),
           ],
@@ -631,42 +766,42 @@ class _DetailPaneState extends State<DetailPane> {
   List<Widget> _tunnelList(
     BuildContext context,
     SshSession session,
+    AppController? controller,
     List<TunnelRuntime> filtered,
+    bool compactView,
   ) {
     final p = context.palette;
     if (session.tunnels.isEmpty) {
       return [
-        StaggeredItem(
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 20),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: p.outline),
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  session.isOnline
-                      ? Icons.search_off_rounded
-                      : Icons.wifi_tethering_off_rounded,
-                  color: p.textDim,
-                  size: 30,
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  session.isOnline ? '被穿透端未发现监听端口' : '连接后自动扫描端口',
-                  style: TextStyle(color: p.textDim, fontSize: 13),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () => _addManualPort(context, session),
-                  icon: const Icon(Icons.add_link_rounded, size: 17),
-                  label: const Text('手动添加转发规则'),
-                ),
-              ],
-            ),
+        Container(
+          padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 20),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: p.outline),
+          ),
+          child: Column(
+            children: [
+              Icon(
+                session.isOnline
+                    ? Icons.search_off_rounded
+                    : Icons.wifi_tethering_off_rounded,
+                color: p.textDim,
+                size: 30,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                session.isOnline ? '被穿透端未发现监听端口' : '连接后自动扫描端口',
+                style: TextStyle(color: p.textDim, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () => _addManualPort(context, session),
+                icon: const Icon(Icons.add_link_rounded, size: 17),
+                label: const Text('手动添加转发规则'),
+              ),
+            ],
           ),
         ),
       ];
@@ -690,11 +825,38 @@ class _DetailPaneState extends State<DetailPane> {
       ];
     }
 
+    if (compactView) {
+      return [
+        Container(
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: p.outline),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              for (var i = 0; i < filtered.length; i++) ...[
+                if (i > 0) const Divider(),
+                TunnelTile(
+                  key: ValueKey('row-${filtered[i].remotePort}'),
+                  tunnel: filtered[i],
+                  session: session,
+                  controller: controller,
+                  compactRow: true,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ];
+    }
+
     return [
       LayoutBuilder(
         builder: (context, constraints) {
           const spacing = 10.0;
-          const minTileWidth = 310.0;
+          const minTileWidth = 305.0;
           final maxWidth = constraints.maxWidth;
           var columns =
               ((maxWidth + spacing) / (minTileWidth + spacing)).floor();
@@ -706,16 +868,14 @@ class _DetailPaneState extends State<DetailPane> {
             spacing: spacing,
             runSpacing: spacing,
             children: [
-              for (var i = 0; i < filtered.length; i++)
+              for (final tunnel in filtered)
                 SizedBox(
                   width: tileWidth,
-                  child: StaggeredItem(
-                    key: ValueKey(filtered[i].remotePort),
-                    index: i,
-                    child: _TunnelTile(
-                      tunnel: filtered[i],
-                      session: session,
-                    ),
+                  child: TunnelTile(
+                    key: ValueKey('card-${tunnel.remotePort}'),
+                    tunnel: tunnel,
+                    session: session,
+                    controller: controller,
                   ),
                 ),
             ],
@@ -856,17 +1016,28 @@ class _DetailPaneState extends State<DetailPane> {
   }
 }
 
-class _TunnelTile extends StatefulWidget {
-  const _TunnelTile({required this.tunnel, required this.session});
+/// 单个转发端口组件：支持卡片模式、紧凑行模式、以及完整右键快捷菜单。
+class TunnelTile extends StatefulWidget {
+  const TunnelTile({
+    super.key,
+    required this.tunnel,
+    required this.session,
+    this.controller,
+    this.compactRow = false,
+    this.showServerBadge = false,
+  });
 
   final TunnelRuntime tunnel;
   final SshSession session;
+  final AppController? controller;
+  final bool compactRow;
+  final bool showServerBadge;
 
   @override
-  State<_TunnelTile> createState() => _TunnelTileState();
+  State<TunnelTile> createState() => _TunnelTileState();
 }
 
-class _TunnelTileState extends State<_TunnelTile> {
+class _TunnelTileState extends State<TunnelTile> {
   bool _hovered = false;
 
   TunnelRuntime get tunnel => widget.tunnel;
@@ -879,6 +1050,211 @@ class _TunnelTileState extends State<_TunnelTile> {
 
   @override
   Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapDown: (d) => _showContextMenu(context, d.globalPosition),
+      child: widget.compactRow ? _buildCompactRow(context) : _buildCard(context),
+    );
+  }
+
+  Widget _buildCompactRow(BuildContext context) {
+    final p = context.palette;
+    final active = tunnel.active;
+    final lanEnabled = _lanEnabled;
+    final accent = tunnel.error != null
+        ? p.danger
+        : active
+            ? p.success
+            : p.textDim;
+    final titleText = (tunnel.alias != null && tunnel.alias!.isNotEmpty)
+        ? tunnel.alias!
+        : (tunnel.process ?? 'TCP 端口');
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showTrafficCol = constraints.maxWidth >= 500;
+        return MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            color:
+                _hovered ? p.surfaceHigh.withValues(alpha: 0.7) : p.surface,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                Icon(
+                  inferServiceIcon(tunnel.remotePort, tunnel.process),
+                  size: 15,
+                  color: accent,
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 52,
+                  child: Text(
+                    ':${tunnel.remotePort}',
+                    style: AppTheme.monoStyle(
+                      fontSize: 12.5,
+                      weight: AppWeight.bold,
+                      color: accent,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Row(
+                    children: [
+                      if (tunnel.pinned) ...[
+                        Icon(
+                          Icons.push_pin_rounded,
+                          size: 11.5,
+                          color: p.warning,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Flexible(
+                        child: Text(
+                          titleText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: AppWeight.bold,
+                            color: p.text,
+                          ),
+                        ),
+                      ),
+                      if (widget.showServerBadge) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: p.surfaceHigh,
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(color: p.outline),
+                          ),
+                          child: Text(
+                            session.profile.name,
+                            style: TextStyle(fontSize: 10, color: p.textDim),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: active ? () => _copyLocal(context) : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: LanIpBuilder(
+                        builder: (context, lanIp) => Row(
+                          children: [
+                            if (lanEnabled) ...[
+                              Icon(
+                                Icons.lan_outlined,
+                                size: 12,
+                                color: p.accent,
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                            Flexible(
+                              child: Text(
+                                _address(lanIp),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTheme.monoStyle(
+                                  fontSize: 12,
+                                  weight: AppWeight.bold,
+                                  color: active ? p.text : p.textDim,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (showTrafficCol) ...[
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 98,
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: session.traffic,
+                      builder: (context, _, __) {
+                        final hasRate = tunnel.bytesUpPerSec > 0 ||
+                            tunnel.bytesDownPerSec > 0;
+                        final txt = tunnel.error != null
+                            ? '异常'
+                            : active
+                                ? (hasRate
+                                    ? '↓${formatSpeed(tunnel.bytesDownPerSec)}'
+                                    : '${tunnel.connections} 连接')
+                                : (tunnel.enabled ? '待启动' : '已关闭');
+                        return Text(
+                          txt,
+                          textAlign: TextAlign.right,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTheme.monoStyle(
+                            fontSize: 11,
+                            color: tunnel.error != null
+                                ? p.danger
+                                : (hasRate ? p.accent : p.textDim),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: '在浏览器打开',
+                  visualDensity: VisualDensity.compact,
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    Icons.open_in_new_rounded,
+                    size: 15.5,
+                    color:
+                        active ? p.accent : p.textDim.withValues(alpha: 0.35),
+                  ),
+                  onPressed: active ? () => _openInBrowser(context) : null,
+                ),
+                IconButton(
+                  tooltip: '编辑端口与备注',
+                  visualDensity: VisualDensity.compact,
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
+                  padding: EdgeInsets.zero,
+                  icon: Icon(Icons.tune_rounded, size: 15.5, color: p.textDim),
+                  onPressed: () => _editRule(context),
+                ),
+                Transform.scale(
+                  scale: 0.80,
+                  child: Switch(
+                    value: tunnel.enabled,
+                    onChanged: (value) =>
+                        session.togglePort(tunnel.remotePort, value),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildCard(BuildContext context) {
     final p = context.palette;
     final active = tunnel.active;
     final lanEnabled = _lanEnabled;
@@ -897,7 +1273,7 @@ class _TunnelTileState extends State<_TunnelTile> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+        duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
         decoration: BoxDecoration(
           color: p.surface,
@@ -906,7 +1282,7 @@ class _TunnelTileState extends State<_TunnelTile> {
             color: tunnel.error != null
                 ? p.danger.withValues(alpha: 0.45)
                 : active
-                    ? p.success.withValues(alpha: _hovered ? 0.55 : 0.34)
+                    ? p.success.withValues(alpha: _hovered ? 0.58 : 0.34)
                     : (_hovered ? p.outlineStrong : p.outline),
           ),
           boxShadow: [
@@ -923,9 +1299,8 @@ class _TunnelTileState extends State<_TunnelTile> {
           children: [
             Row(
               children: [
-                // 左侧端口徽章
                 Container(
-                  width: 62,
+                  width: 60,
                   padding: const EdgeInsets.symmetric(
                     vertical: 7,
                     horizontal: 5,
@@ -965,7 +1340,6 @@ class _TunnelTileState extends State<_TunnelTile> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // 标题行（备注/进程 + 置顶/手动/回退徽标）
                       Row(
                         children: [
                           if (tunnel.pinned) ...[
@@ -988,6 +1362,27 @@ class _TunnelTileState extends State<_TunnelTile> {
                               ),
                             ),
                           ),
+                          if (widget.showServerBadge) ...[
+                            const SizedBox(width: 5),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.surfaceHigh,
+                                borderRadius: BorderRadius.circular(5),
+                                border: Border.all(color: p.outline),
+                              ),
+                              child: Text(
+                                session.profile.name,
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  color: p.textDim,
+                                ),
+                              ),
+                            ),
+                          ],
                           if (tunnel.manual) ...[
                             const SizedBox(width: 5),
                             Container(
@@ -1008,28 +1403,26 @@ class _TunnelTileState extends State<_TunnelTile> {
                         ],
                       ),
                       const SizedBox(height: 3),
-                      // 本地映射地址（点击复制，长按编辑）
                       InkWell(
                         borderRadius: BorderRadius.circular(6),
                         onTap: active ? () => _copyLocal(context) : null,
                         onLongPress: () => _editRule(context),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 1.5),
-                          child: Row(
-                            children: [
-                              Icon(
-                                lanEnabled
-                                    ? Icons.lan_outlined
-                                    : Icons.arrow_forward_rounded,
-                                size: 12.5,
-                                color: lanEnabled ? p.accent : p.textDim,
-                              ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: FutureBuilder<String?>(
-                                  future: lanEnabled ? localLanIpv4() : null,
-                                  builder: (context, snapshot) => Text(
-                                    _address(snapshot.data),
+                          child: LanIpBuilder(
+                            builder: (context, lanIp) => Row(
+                              children: [
+                                Icon(
+                                  lanEnabled
+                                      ? Icons.lan_outlined
+                                      : Icons.arrow_forward_rounded,
+                                  size: 12.5,
+                                  color: lanEnabled ? p.accent : p.textDim,
+                                ),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    _address(lanIp),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: AppTheme.monoStyle(
@@ -1039,23 +1432,22 @@ class _TunnelTileState extends State<_TunnelTile> {
                                     ),
                                   ),
                                 ),
-                              ),
-                              if (active) ...[
-                                const SizedBox(width: 4),
-                                Icon(
-                                  Icons.copy_rounded,
-                                  size: 11.5,
-                                  color: p.textDim.withValues(alpha: 0.7),
-                                ),
+                                if (active) ...[
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.copy_rounded,
+                                    size: 11.5,
+                                    color: p.textDim.withValues(alpha: 0.7),
+                                  ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                // 快捷操作：浏览器打开 / 编辑 / 启停
                 IconButton(
                   tooltip:
                       '在浏览器打开 ${browserSchemeForPort(tunnel.remotePort)}://127.0.0.1:${tunnel.localPort}',
@@ -1065,7 +1457,8 @@ class _TunnelTileState extends State<_TunnelTile> {
                   icon: Icon(
                     Icons.open_in_new_rounded,
                     size: 16.5,
-                    color: active ? p.accent : p.textDim.withValues(alpha: 0.35),
+                    color:
+                        active ? p.accent : p.textDim.withValues(alpha: 0.35),
                   ),
                   onPressed: active ? () => _openInBrowser(context) : null,
                 ),
@@ -1074,15 +1467,11 @@ class _TunnelTileState extends State<_TunnelTile> {
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                  icon: Icon(
-                    Icons.tune_rounded,
-                    size: 16.5,
-                    color: p.textDim,
-                  ),
+                  icon: Icon(Icons.tune_rounded, size: 16.5, color: p.textDim),
                   onPressed: () => _editRule(context),
                 ),
                 Transform.scale(
-                  scale: 0.86,
+                  scale: 0.84,
                   child: Switch(
                     value: tunnel.enabled,
                     onChanged: (value) =>
@@ -1092,7 +1481,6 @@ class _TunnelTileState extends State<_TunnelTile> {
               ],
             ),
             const SizedBox(height: 6),
-            // 底部实时状态与流量行
             ValueListenableBuilder<int>(
               valueListenable: session.traffic,
               builder: (context, _, __) {
@@ -1106,7 +1494,7 @@ class _TunnelTileState extends State<_TunnelTile> {
                         : (tunnel.enabled ? '等待连接启动' : '已关闭'));
                 return Row(
                   children: [
-                    if (tunnel.portFallback) ...[
+                    if (tunnel.portFallback)
                       Tooltip(
                         message:
                             '原端口 ${tunnel.desiredLocalPort} 被占用，已自动改用 ${tunnel.localPort}',
@@ -1126,8 +1514,7 @@ class _TunnelTileState extends State<_TunnelTile> {
                           ),
                         ),
                       ),
-                    ],
-                    if (hasCustomRemoteHost) ...[
+                    if (hasCustomRemoteHost)
                       Container(
                         margin: const EdgeInsets.only(right: 6),
                         padding: const EdgeInsets.symmetric(
@@ -1146,7 +1533,6 @@ class _TunnelTileState extends State<_TunnelTile> {
                           ),
                         ),
                       ),
-                    ],
                     Expanded(
                       child: Text(
                         statusLine,
@@ -1170,48 +1556,116 @@ class _TunnelTileState extends State<_TunnelTile> {
     );
   }
 
-  Future<void> _copyLocal(BuildContext context) async {
-    final lanIp = _lanEnabled ? await localLanIpv4() : null;
-    final address = _address(lanIp);
-    await Clipboard.setData(ClipboardData(text: address));
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已复制 $address'),
-          duration: const Duration(milliseconds: 1200),
+  void _showContextMenu(BuildContext context, Offset pos) {
+    final active = tunnel.active;
+    final lanIp = lanIpv4Notifier.value;
+    final localAddr = '127.0.0.1:${tunnel.localPort}';
+    final lanAddr =
+        (_lanEnabled && lanIp != null) ? '$lanIp:${tunnel.localPort}' : null;
+    final scheme = browserSchemeForPort(tunnel.remotePort);
+    final url = '$scheme://$localAddr';
+    final controller = widget.controller;
+
+    showAppContextMenu(context, pos, [
+      ContextMenuAction(
+        label: tunnel.enabled ? '关闭端口转发' : '开启端口转发',
+        icon: tunnel.enabled
+            ? Icons.stop_circle_outlined
+            : Icons.play_circle_outline_rounded,
+        highlight: !tunnel.enabled,
+        onTap: () => session.togglePort(tunnel.remotePort, !tunnel.enabled),
+      ),
+      const ContextMenuDivider(),
+      ContextMenuAction(
+        label: '复制本地地址',
+        trailing: localAddr,
+        icon: Icons.copy_rounded,
+        enabled: active,
+        onTap: () => copyTextWithFeedback(context, localAddr),
+      ),
+      if (lanAddr != null)
+        ContextMenuAction(
+          label: '复制局域网地址',
+          trailing: lanAddr,
+          icon: Icons.lan_outlined,
+          enabled: active,
+          onTap: () => copyTextWithFeedback(context, lanAddr),
         ),
-      );
-    }
+      ContextMenuAction(
+        label: '复制访问链接',
+        trailing: '$scheme://…',
+        icon: Icons.link_rounded,
+        enabled: active,
+        onTap: () => copyTextWithFeedback(context, url),
+      ),
+      ContextMenuAction(
+        label: '在浏览器打开 (${scheme.toUpperCase()})',
+        icon: Icons.open_in_new_rounded,
+        enabled: active,
+        onTap: () => openUrlInBrowser(context, url),
+      ),
+      ContextMenuAction(
+        label: scheme == 'http' ? '以 HTTPS 在浏览器打开' : '以 HTTP 在浏览器打开',
+        icon: Icons.public_rounded,
+        enabled: active,
+        onTap: () {
+          final alt = scheme == 'http' ? 'https' : 'http';
+          openUrlInBrowser(context, '$alt://$localAddr');
+        },
+      ),
+      const ContextMenuDivider(),
+      ContextMenuAction(
+        label: tunnel.pinned ? '取消置顶' : '置顶该端口',
+        icon: tunnel.pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+        onTap: () => session.updatePortRule(
+          tunnel.remotePort,
+          pinned: !tunnel.pinned,
+        ),
+      ),
+      ContextMenuAction(
+        label: '编辑本地端口与备注',
+        icon: Icons.tune_rounded,
+        onTap: () => _editRule(context),
+      ),
+      if (controller != null &&
+          !controller.defaultOffPorts.contains(tunnel.remotePort))
+        ContextMenuAction(
+          label: '加入「默认关闭端口」',
+          trailing: ':${tunnel.remotePort}',
+          icon: Icons.block_rounded,
+          onTap: () async {
+            await controller.addDefaultOffPort(tunnel.remotePort);
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('已将端口 ${tunnel.remotePort} 加入默认关闭列表'),
+                  duration: const Duration(milliseconds: 1400),
+                ),
+              );
+            }
+          },
+        ),
+      if (tunnel.manual) ...[
+        const ContextMenuDivider(),
+        ContextMenuAction(
+          label: '删除手动规则',
+          icon: Icons.delete_outline_rounded,
+          danger: true,
+          onTap: () => session.removeManualPort(tunnel.remotePort),
+        ),
+      ],
+    ]);
   }
 
-  /// 用系统默认浏览器打开该端口的本机地址。
+  Future<void> _copyLocal(BuildContext context) async {
+    final lanIp = _lanEnabled ? (lanIpv4Notifier.value ?? await localLanIpv4()) : null;
+    if (!context.mounted) return;
+    await copyTextWithFeedback(context, _address(lanIp));
+  }
+
   Future<void> _openInBrowser(BuildContext context) async {
     final scheme = browserSchemeForPort(tunnel.remotePort);
-    final url = '$scheme://127.0.0.1:${tunnel.localPort}';
-    var opened = false;
-    try {
-      if (Platform.isWindows) {
-        await Process.start(
-          'cmd',
-          <String>['/c', 'start', '', url],
-          mode: ProcessStartMode.detached,
-        );
-        opened = true;
-      } else if (Platform.isMacOS) {
-        await Process.start('open', <String>[url]);
-        opened = true;
-      } else if (Platform.isLinux) {
-        await Process.start('xdg-open', <String>[url]);
-        opened = true;
-      }
-    } catch (_) {
-      opened = false;
-    }
-    if (!opened && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('无法打开 $url')),
-      );
-    }
+    await openUrlInBrowser(context, '$scheme://127.0.0.1:${tunnel.localPort}');
   }
 
   Future<void> _editRule(BuildContext context) async {

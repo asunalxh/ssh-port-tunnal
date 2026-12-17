@@ -4,11 +4,14 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ssh_tunnal/app.dart';
 import 'package:ssh_tunnal/core/autostart.dart';
+import 'package:ssh_tunnal/core/ssh_session.dart';
 import 'package:ssh_tunnal/data/store.dart';
 import 'package:ssh_tunnal/models.dart';
 import 'package:ssh_tunnal/state/controller.dart';
 import 'package:ssh_tunnal/theme.dart';
+import 'package:ssh_tunnal/ui/context_menu.dart';
 import 'package:ssh_tunnal/ui/detail_page.dart';
+import 'package:ssh_tunnal/ui/floating_widget.dart';
 import 'package:ssh_tunnal/ui/home_page.dart';
 import 'package:ssh_tunnal/ui/logs_sheet.dart';
 import 'package:ssh_tunnal/ui/profile_sheet.dart';
@@ -303,5 +306,105 @@ void main() {
     expect(find.text('诊断日志 · 测试节点'), findsOneWidget);
     expect(find.text('暂无匹配的日志记录'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('悬浮窗迷你态与展开态无溢出渲染', (tester) async {
+    final controller = await buildController([
+      SshProfile(
+        id: 'flt-1',
+        name: '云主机',
+        host: '10.0.0.5',
+        username: 'ops',
+        rules: [PortRule(remotePort: 8080, manual: true, alias: 'API')],
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    // 迷你悬浮条尺寸测试
+    tester.view.physicalSize = kFloatingCompactSize;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    var expandedNotified = false;
+    await tester.pumpWidget(
+      wrap(
+        controller,
+        FloatingOverlayView(
+          onRestoreMain: () {},
+          onExpandedChanged: (v) => expandedNotified = v,
+          onHideToTray: () {},
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('0 隧道'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 展开快捷控制面板尺寸测试
+    tester.view.physicalSize = kFloatingExpandedSize;
+    await tester.tap(find.byIcon(Icons.expand_more_rounded));
+    await tester.pumpAndSettle();
+    expect(expandedNotified, isTrue);
+    expect(find.text('云主机'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('桌面三栏工作台可切换全局隧道总览与全局日志', (tester) async {
+    tester.view.physicalSize = const Size(1100, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = await buildController([
+      SshProfile(
+        id: 'n1',
+        name: '开发机',
+        host: '192.168.1.9',
+        username: 'dev',
+        rules: [PortRule(remotePort: 3000, manual: true, alias: '前端')],
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(wrap(controller, const HomePage()));
+    await tester.pumpAndSettle();
+
+    // 切到全局隧道总览
+    await tester.tap(find.byIcon(Icons.swap_horiz_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('全局隧道总览'), findsOneWidget);
+    expect(find.text('前端'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 切到全局日志中心
+    await tester.tap(find.byIcon(Icons.terminal_rounded).first);
+    await tester.pumpAndSettle();
+    expect(find.text('全局诊断日志'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('scanning 阶段保持 isOnline 为 true，避免 Header 闪烁；SSH 命令与关闭行为持久化正常',
+      () async {
+    final controller = await buildController([
+      SshProfile(
+        id: 's1',
+        name: 'prod',
+        host: '10.0.0.10',
+        port: 2222,
+        username: 'admin',
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    final session = controller.sessions.single;
+    session.state = LinkState.scanning;
+    expect(session.isOnline, isTrue);
+    expect(session.isScanning, isTrue);
+
+    expect(buildSshCommand(session.profile), 'ssh -p 2222 admin@10.0.0.10');
+
+    await controller.setCloseBehavior(CloseWindowBehavior.floating);
+    expect(controller.closeBehavior, CloseWindowBehavior.floating);
+    expect(controller.store.closeBehavior, 'floating');
   });
 }

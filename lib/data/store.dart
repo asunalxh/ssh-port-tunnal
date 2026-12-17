@@ -33,6 +33,10 @@ class Store {
   static const String _kDefaultOffPorts = 'default_off_ports';
   static const String _kUpdateToken = 'update_token';
   static const String _kIdleTimeout = 'idle_timeout_minutes';
+  static const String _kCloseBehavior = 'close_behavior';
+  static const String _kCompactPortView = 'compact_port_view';
+  static const String _kFloatingX = 'floating_x';
+  static const String _kFloatingY = 'floating_y';
   static const String _kSecretsFileName = 'secrets.json';
 
   /// 轻量混淆用的固定密钥（防止文件被直接肉眼读走，不构成加密）。
@@ -275,4 +279,38 @@ class Store {
   int get idleTimeoutMinutes => _prefs.getInt(_kIdleTimeout) ?? 0;
   Future<void> setIdleTimeoutMinutes(int value) =>
       _prefs.setInt(_kIdleTimeout, value);
+
+  /// 关闭主窗口时的行为：`'tray'`（默认）/ `'floating'` / `'exit'`。
+  /// 兼容旧版本的 `minimize_to_tray` 开关。
+  String get closeBehavior {
+    final stored = _prefs.getString(_kCloseBehavior);
+    if (stored != null &&
+        (stored == 'tray' || stored == 'floating' || stored == 'exit')) {
+      return stored;
+    }
+    return minimizeToTray ? 'tray' : 'exit';
+  }
+
+  Future<void> setCloseBehavior(String value) async {
+    await _prefs.setString(_kCloseBehavior, value);
+    await _prefs.setBool(_kTray, value == 'tray');
+  }
+
+  /// 端口列表是否使用紧凑表格视图。
+  bool get compactPortView => _prefs.getBool(_kCompactPortView) ?? false;
+  Future<void> setCompactPortView(bool value) =>
+      _prefs.setBool(_kCompactPortView, value);
+
+  /// 悬浮窗上次停留的位置。
+  (double, double)? get floatingPosition {
+    final x = _prefs.getDouble(_kFloatingX);
+    final y = _prefs.getDouble(_kFloatingY);
+    if (x == null || y == null) return null;
+    return (x, y);
+  }
+
+  Future<void> setFloatingPosition(double x, double y) async {
+    await _prefs.setDouble(_kFloatingX, x);
+    await _prefs.setDouble(_kFloatingY, y);
+  }
 }

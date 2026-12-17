@@ -4,9 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show ThemeMode;
 
 import '../core/autostart.dart';
+import '../core/net_info.dart';
 import '../core/ssh_session.dart';
 import '../data/store.dart';
 import '../models.dart';
+
+/// 关闭主窗口时的桌面行为。
+enum CloseWindowBehavior { tray, floating, exit }
 
 /// 应用级状态：配置列表、全局开关、以及每条配置对应的 [SshSession]。
 class AppController extends ChangeNotifier {
@@ -25,10 +29,24 @@ class AppController extends ChangeNotifier {
   bool autostart = false;
   bool startHeadless = true;
   bool minimizeToTray = true;
+  CloseWindowBehavior closeBehavior = CloseWindowBehavior.tray;
+  bool compactPortView = false;
+  bool floatingMode = false;
   ThemeMode themeMode = ThemeMode.system;
   Set<int> defaultOffPorts = <int>{22};
   String updateToken = '';
   int idleTimeoutMinutes = 0;
+
+  /// 由桌面外壳（app.dart）注册，用于把窗口切换进/出悬浮窗模式。
+  Future<void> Function(bool enabled)? onToggleFloatingMode;
+
+  /// 供 UI 调用：切换悬浮窗模式。
+  Future<void> setFloatingMode(bool enabled) async {
+    if (floatingMode == enabled) return;
+    floatingMode = enabled;
+    notifyListeners();
+    await onToggleFloatingMode?.call(enabled);
+  }
 
   void _onSessionTraffic() {
     globalTraffic.value++;
@@ -46,10 +64,19 @@ class AppController extends ChangeNotifier {
     }
     startHeadless = store.startHeadless;
     minimizeToTray = store.minimizeToTray;
+    closeBehavior = CloseWindowBehavior.values.firstWhere(
+      (b) => b.name == store.closeBehavior,
+      orElse: () =>
+          minimizeToTray ? CloseWindowBehavior.tray : CloseWindowBehavior.exit,
+    );
+    compactPortView = store.compactPortView;
     themeMode = store.themeMode;
     defaultOffPorts = store.defaultOffPorts;
     updateToken = store.updateToken;
     idleTimeoutMinutes = store.idleTimeoutMinutes;
+
+    // 预热局域网 IP 缓存，避免界面首次渲染时闪烁。
+    unawaited(localLanIpv4());
 
     for (final profile in store.loadProfiles()) {
       _attach(profile);
@@ -261,8 +288,38 @@ class AppController extends ChangeNotifier {
 
   Future<void> setMinimizeToTray(bool value) async {
     minimizeToTray = value;
-    await store.setMinimizeToTray(value);
+    closeBehavior =
+        value ? CloseWindowBehavior.tray : CloseWindowBehavior.exit;
+    await store.setCloseBehavior(closeBehavior.name);
     notifyListeners();
+  }
+
+  Future<void> setCloseBehavior(CloseWindowBehavior behavior) async {
+    closeBehavior = behavior;
+    minimizeToTray = behavior == CloseWindowBehavior.tray;
+    await store.setCloseBehavior(behavior.name);
+    notifyListeners();
+  }
+
+  Future<void> setCompactPortView(bool value) async {
+    compactPortView = value;
+    await store.setCompactPortView(value);
+    notifyListeners();
+  }
+
+  /// 一键把端口加入「默认关闭端口」。
+  Future<void> addDefaultOffPort(int port) async {
+    if (defaultOffPorts.contains(port)) return;
+    await setDefaultOffPorts({...defaultOffPorts, port});
+  }
+
+  /// 一键重新扫描所有在线节点。
+  void rescanAllOnline() {
+    for (final session in sessions) {
+      if (session.state == LinkState.online) {
+        unawaited(session.rescan());
+      }
+    }
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
