@@ -36,11 +36,11 @@ class QuickPortPreset {
 }
 
 const List<QuickPortPreset> kQuickPortPresets = <QuickPortPreset>[
-  QuickPortPreset(label: 'Web 80→8080', remotePort: 80, localPort: 8080, alias: 'Web'),
-  QuickPortPreset(label: 'MySQL 3306→13306', remotePort: 3306, localPort: 13306, alias: 'MySQL'),
-  QuickPortPreset(label: 'PG 5432→15432', remotePort: 5432, localPort: 15432, alias: 'PostgreSQL'),
-  QuickPortPreset(label: 'Redis 6379→16379', remotePort: 6379, localPort: 16379, alias: 'Redis'),
-  QuickPortPreset(label: 'App 3000→13000', remotePort: 3000, localPort: 13000, alias: 'Web App'),
+  QuickPortPreset(label: 'Web 80-8080', remotePort: 80, localPort: 8080, alias: 'Web'),
+  QuickPortPreset(label: 'MySQL 3306-13306', remotePort: 3306, localPort: 13306, alias: 'MySQL'),
+  QuickPortPreset(label: 'PG 5432-15432', remotePort: 5432, localPort: 15432, alias: 'PostgreSQL'),
+  QuickPortPreset(label: 'Redis 6379-16379', remotePort: 6379, localPort: 16379, alias: 'Redis'),
+  QuickPortPreset(label: 'App 3000-13000', remotePort: 3000, localPort: 13000, alias: 'Web App'),
   QuickPortPreset(label: 'Jupyter 8888', remotePort: 8888, localPort: 8888, alias: 'Jupyter'),
 ];
 
@@ -69,60 +69,53 @@ class LocalPortConflict {
 
 bool isValidPort(int? port) => port != null && port >= 1 && port <= 65535;
 
-/// 解析用户输入的一行快捷端口映射表达式。
+/// 解析用户输入的一行端口映射表达式。
 ///
-/// 支持格式（均可附带末尾空格 + 备注名）：
-/// - `8080` → 远端 `127.0.0.1:8080` → 本地 `8080`
-/// - `8080->18080` / `8080=>18080` / `8080:18080` → 远端 `127.0.0.1:8080` → 本地 `18080`
-/// - `192.168.1.5:3306->13306` / `192.168.1.5:3306:13306` → 远端 `192.168.1.5:3306` → 本地 `13306`
-/// - `192.168.1.5:3306` → 远端 `192.168.1.5:3306` → 本地 `3306`
-/// - `3306 13306 MySQL` / `3306->13306 MySQL` → 附带备注 `MySQL`
+/// 推荐用横线 `-` 分隔远端端口与本地端口（支持在末尾加空格和备注名）：
+/// - `8080` → 远端 `127.0.0.1:8080` 到本地 `8080`
+/// - `3306-13306` → 远端 `127.0.0.1:3306` 到本地 `13306`
+/// - `192.168.1.5:3306-13306` → 远端 `192.168.1.5:3306` 到本地 `13306`
+/// - `db-prod.internal:3306-13306 MySQL` → 远端主机含横线也能准确识别，并附带备注
+/// - 同时也兼容 `:` / 空格 / `->` / `→` 等常见分隔写法。
 QuickPortMapping? parseQuickPortMapping(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return null;
 
-  // 允许用中文冒号/全角箭头，减少输入法切换摩擦。
+  // 归一化全角冒号、全角横线与箭头，减少输入法切换摩擦。
   final normalized = trimmed
       .replaceAll('：', ':')
-      .replaceAll('→', '->')
-      .replaceAll('=>', '->')
-      .replaceAll('－>', '->')
-      .replaceAll('—>', '->');
+      .replaceAll('－', '-')
+      .replaceAll('—', '-')
+      .replaceAll('–', '-')
+      .replaceAll('→', '-')
+      .replaceAll('=>', '-')
+      .replaceAll('->', '-');
 
-  // 如果包含 `->`，先按箭头切分左右两端（右侧允许带空格备注）。
-  final arrowIdx = normalized.indexOf('->');
-  if (arrowIdx != -1) {
-    final left = normalized.substring(0, arrowIdx).trim();
-    final right = normalized.substring(arrowIdx + 2).trim();
-    final remote = _parseHostAndPort(left);
-    if (remote == null) return null;
-    if (right.isEmpty) {
+  // 1) 优先匹配横线语法：`[host:]remotePort-localPort [alias]`
+  //    主机名里包含横线（如 db-prod:3306-13306）也能精确区分，不会误切。
+  final hyphenMatch = RegExp(
+    r'^(?:([^:\s]+):)?(\d+)\s*-\s*:?(\d+)(?:\s+(.*))?$',
+  ).firstMatch(normalized);
+  if (hyphenMatch != null) {
+    final hostRaw = hyphenMatch.group(1)?.trim();
+    final rp = int.tryParse(hyphenMatch.group(2)!);
+    final lp = int.tryParse(hyphenMatch.group(3)!);
+    final aliasRaw = hyphenMatch.group(4)?.trim();
+    if (isValidPort(rp) && isValidPort(lp)) {
       return QuickPortMapping(
-        remoteHost: remote.host,
-        remotePort: remote.port,
+        remoteHost: (hostRaw == null || hostRaw.isEmpty) ? '127.0.0.1' : hostRaw,
+        remotePort: rp!,
+        localPort: lp == rp ? null : lp,
+        alias: (aliasRaw == null || aliasRaw.isEmpty) ? null : aliasRaw,
       );
     }
-    final rightParts = right.split(RegExp(r'\s+'));
-    final localPort = int.tryParse(rightParts.first.replaceFirst(':', ''));
-    if (!isValidPort(localPort)) return null;
-    final alias = rightParts.length > 1
-        ? rightParts.sublist(1).join(' ').trim()
-        : null;
-    return QuickPortMapping(
-      remoteHost: remote.host,
-      remotePort: remote.port,
-      localPort: localPort == remote.port ? null : localPort,
-      alias: (alias == null || alias.isEmpty) ? null : alias,
-    );
+    return null;
   }
 
-  // 不含箭头时按空白分词：
-  // 1) `<remoteSpec> <localPort> [alias...]`
-  // 2) `<remoteSpec> [alias...]`（其中 remoteSpec 可能是 `8080:18080` 或 `host:3306:13306`）
+  // 2) 不含横线时按空白分词，兼容 `remote:local`、`host:remote:local`、`remote local` 与单端口。
   final tokens = normalized.split(RegExp(r'\s+'));
   final first = tokens.first;
 
-  // 尝试把第一个 token 解析为 `remote:local` 或 `host:remote:local`
   final colonParts = first.split(':');
   if (colonParts.length == 2) {
     final p1 = int.tryParse(colonParts[0]);
@@ -150,7 +143,7 @@ QuickPortMapping? parseQuickPortMapping(String raw) {
     }
   }
 
-  // 否则把第一个 token 当作 `remotePort` 或 `remoteHost:remotePort`
+  // 3) 把第一个 token 当作 `remotePort` 或 `remoteHost:remotePort`
   final remote = _parseHostAndPort(first);
   if (remote == null) return null;
 

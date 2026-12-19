@@ -595,33 +595,48 @@ void main() {
     expect(loadedBack.privateKey, secrets.privateKey);
   });
 
-  test('快捷端口映射表达式解析与跨节点本地端口冲突检测', () async {
+  test('端口映射横线表达式解析与跨节点本地端口冲突检测', () async {
     final p1 = parseQuickPortMapping('8080');
     expect(p1, isNotNull);
     expect(p1!.remoteHost, '127.0.0.1');
     expect(p1.remotePort, 8080);
     expect(p1.localPort, isNull);
 
-    final p2 = parseQuickPortMapping('3306->13306 MySQL 主库');
+    final p2 = parseQuickPortMapping('3306-13306 MySQL 主库');
     expect(p2, isNotNull);
     expect(p2!.remotePort, 3306);
     expect(p2.localPort, 13306);
     expect(p2.alias, 'MySQL 主库');
 
-    final p3 = parseQuickPortMapping('10.0.0.5:5432:15432 PG');
+    // 远端主机本身带横线时也能精确识别
+    final p3 = parseQuickPortMapping('db-prod.internal:5432-15432 PG');
     expect(p3, isNotNull);
-    expect(p3!.remoteHost, '10.0.0.5');
+    expect(p3!.remoteHost, 'db-prod.internal');
     expect(p3.remotePort, 5432);
     expect(p3.localPort, 15432);
     expect(p3.alias, 'PG');
 
-    final p4 = parseQuickPortMapping('6379：16379');
+    // 横线两侧有空格及全角横线
+    final p4 = parseQuickPortMapping('80 - 8080 Web');
     expect(p4, isNotNull);
-    expect(p4!.remotePort, 6379);
-    expect(p4.localPort, 16379);
+    expect(p4!.remotePort, 80);
+    expect(p4.localPort, 8080);
+    expect(p4.alias, 'Web');
+
+    final p5 = parseQuickPortMapping('6379－16379');
+    expect(p5, isNotNull);
+    expect(p5!.remotePort, 6379);
+    expect(p5.localPort, 16379);
+
+    // 向下兼容冒号与箭头写法
+    final p6 = parseQuickPortMapping('10.0.0.5:5432:15432');
+    expect(p6, isNotNull);
+    expect(p6!.remoteHost, '10.0.0.5');
+    expect(p6.remotePort, 5432);
+    expect(p6.localPort, 15432);
 
     expect(parseQuickPortMapping('not-a-port'), isNull);
-    expect(parseQuickPortMapping('70000->80'), isNull);
+    expect(parseQuickPortMapping('70000-80'), isNull);
 
     final controller = await buildController([
       SshProfile(
@@ -666,7 +681,7 @@ void main() {
     expect(used.contains(suggested), isFalse);
   });
 
-  testWidgets('详情页内联快速映射与单端口自定义本地映射弹窗完整交互', (tester) async {
+  testWidgets('详情页内联添加端口与单端口自定义本地映射弹窗完整交互', (tester) async {
     tester.view.physicalSize = const Size(1100, 760);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -684,14 +699,14 @@ void main() {
     await tester.pumpWidget(wrap(controller, const HomePage()));
     await tester.pumpAndSettle();
 
-    // 1. 展开详情页「快速映射」内联条并输入表达式添加 3306->13306 MySQL
-    await tester.tap(find.text('快速映射'));
+    // 1. 展开详情页「添加端口」内联条并输入横线表达式添加 3306-13306 MySQL
+    await tester.tap(find.text('添加端口'));
     await tester.pumpAndSettle();
     expect(find.byType(QuickAddMappingBar), findsOneWidget);
 
     await tester.enterText(
       find.widgetWithText(TextField, '远端端口 / 表达式'),
-      '3306->13306 MySQL',
+      '3306-13306 MySQL',
     );
     await tester.tap(find.widgetWithText(FilledButton, '添加'));
     await tester.pumpAndSettle();
@@ -769,10 +784,10 @@ void main() {
         floatingWindowSizeFor(FloatingPanelMode.expanded, 1.0);
     await tester.pumpAndSettle();
 
-    // 打开迷你快速映射条并添加 6379->16379 Redis
+    // 打开迷你添加端口条并添加 6379-16379 Redis
     await tester.tap(find.byIcon(Icons.add_link_rounded));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '6379->16379 Redis');
+    await tester.enterText(find.byType(TextField), '6379-16379 Redis');
     await tester.tap(find.byIcon(Icons.check_rounded));
     await tester.pumpAndSettle();
 

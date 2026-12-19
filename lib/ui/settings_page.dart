@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:tray_manager/tray_manager.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../core/autostart.dart';
 import '../core/ssh_engine.dart';
@@ -1003,6 +1006,28 @@ class _UpdateTileState extends State<_UpdateTile> {
         _status = '下载完成，正在启动安装程序…';
       });
       await _updater.launchInstaller(file);
+      if (Platform.isWindows) {
+        // Windows 安装包将覆盖当前可执行文件：启动安装程序后主动优雅退出，
+        // 及时释放文件锁并清理托盘图标，避免安装程序被旧进程占用阻塞。
+        if (mounted) {
+          setState(() {
+            _status = '已启动安装程序，正在退出旧版本…';
+          });
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        unawaited(widget.controller.disconnectAll());
+        try {
+          await trayManager.destroy().timeout(
+            const Duration(milliseconds: 300),
+          );
+        } catch (_) {}
+        try {
+          await windowManager.destroy().timeout(
+            const Duration(milliseconds: 300),
+          );
+        } catch (_) {}
+        exit(0);
+      }
       if (!mounted) return;
       setState(() {
         _busy = false;

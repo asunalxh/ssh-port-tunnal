@@ -791,7 +791,7 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
                   icon: _showMiniQuickAdd
                       ? Icons.close_rounded
                       : Icons.add_link_rounded,
-                  tooltip: _showMiniQuickAdd ? '收起快速映射' : '快速添加自定义端口映射',
+                  tooltip: _showMiniQuickAdd ? '收起添加端口' : '添加自定义端口映射',
                   size: 26,
                   iconSize: 15,
                   color: p.brand,
@@ -858,7 +858,7 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
     Future<void> submit() async {
       final parsed = parseQuickPortMapping(_quickAddCtrl.text);
       if (parsed == null) {
-        setState(() => _quickAddError = '格式如 3306->13306 或 8080');
+        setState(() => _quickAddError = '格式如 3306-13306 或 8080');
         return;
       }
       await target.addManualPort(
@@ -946,7 +946,7 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
                           horizontal: 8,
                           vertical: 6,
                         ),
-                        hintText: '远端->本地 如 3306->13306',
+                        hintText: '远端-本地 如 3306-13306',
                         hintStyle: TextStyle(fontSize: 10.5, color: p.textDim),
                       ),
                       onChanged: (_) {

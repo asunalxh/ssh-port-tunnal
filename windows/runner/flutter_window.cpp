@@ -62,6 +62,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_QUERYENDSESSION:
+      // 允许安装程序（Restart Manager）与系统关机正常请求退出，不被防关闭逻辑拦截。
+      return TRUE;
+    case WM_ENDSESSION:
+      if (wparam) {
+        PostQuitMessage(0);
+      }
+      return 0;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

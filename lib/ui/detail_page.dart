@@ -403,7 +403,7 @@ class _DetailPaneState extends State<DetailPane> {
               _iconBtn(
                 context,
                 icon: Icons.add_link_rounded,
-                tooltip: '快速添加自定义端口映射 (Ctrl+Shift+A)',
+                tooltip: '添加自定义端口映射 (Ctrl+Shift+A)',
                 onTap: () => _openQuickAddDialog(context, session, controller),
               ),
               const SizedBox(width: 10),
@@ -658,7 +658,7 @@ class _DetailPaneState extends State<DetailPane> {
               ),
               const SizedBox(width: 4),
               Text(
-                '快速映射',
+                '添加端口',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: AppWeight.bold,
@@ -831,7 +831,7 @@ class _DetailPaneState extends State<DetailPane> {
                 onPressed: () =>
                     _openQuickAddDialog(context, session, controller),
                 icon: const Icon(Icons.add_link_rounded, size: 17),
-                label: const Text('快速添加自定义映射'),
+                label: const Text('添加端口映射'),
               ),
             ],
           ),

@@ -411,7 +411,7 @@ class _QuickAddMappingDialogState extends State<_QuickAddMappingDialog> {
     _aliasCtrl.text = preset.alias;
     _quickExprCtrl.text = safeLocal == preset.remotePort
         ? '${preset.remotePort} ${preset.alias}'
-        : '${preset.remotePort}->$safeLocal ${preset.alias}';
+        : '${preset.remotePort}-$safeLocal ${preset.alias}';
     setState(() => _error = null);
   }
 
@@ -451,7 +451,7 @@ class _QuickAddMappingDialogState extends State<_QuickAddMappingDialog> {
         children: [
           Icon(Icons.add_link_rounded, size: 21, color: p.brand),
           const SizedBox(width: 8),
-          const Expanded(child: Text('快速添加自定义端口映射')),
+          const Expanded(child: Text('添加自定义端口映射')),
         ],
       ),
       content: SizedBox(
@@ -498,8 +498,8 @@ class _QuickAddMappingDialogState extends State<_QuickAddMappingDialog> {
                 autofocus: true,
                 style: AppTheme.monoStyle(fontSize: 13.5, color: p.text),
                 decoration: InputDecoration(
-                  labelText: '快捷输入（一行解析，回车立即添加）',
-                  hintText: '例如：3306->13306 MySQL 或 10.0.0.5:80->8080',
+                  labelText: '快捷输入（横线分隔，回车立即添加）',
+                  hintText: '例如：3306-13306 MySQL 或 10.0.0.5:80-8080',
                   prefixIcon: Icon(
                     Icons.bolt_rounded,
                     size: 18,
@@ -653,9 +653,9 @@ class _QuickAddMappingDialogState extends State<_QuickAddMappingDialog> {
   }
 }
 
-/// 详情页端口列表顶部的「内联快速添加映射条」。
+/// 详情页端口列表顶部的「内联添加自定义端口条」。
 ///
-/// 无需弹窗即可直接输入 `远端端口` → `本地端口` + `备注`（或直接输入 `3306->13306 MySQL`），
+/// 无需弹窗即可直接输入 `远端端口` 与 `本地端口` + `备注`（或直接输入 `3306-13306 MySQL`），
 /// 回车立刻生效并支持连续添加多条规则。
 class QuickAddMappingBar extends StatefulWidget {
   const QuickAddMappingBar({
@@ -707,7 +707,7 @@ class _QuickAddMappingBarState extends State<QuickAddMappingBar> {
     final remoteRaw = _remoteCtrl.text.trim();
     if (remoteRaw.isEmpty) return null;
 
-    // 优先尝试快捷表达式（支持 3306->13306 MySQL、10.0.0.5:3306:13306 等）
+    // 优先尝试快捷表达式（支持 3306-13306 MySQL、10.0.0.5:3306-13306 等）
     final parsed = parseQuickPortMapping(remoteRaw);
     if (parsed == null) return null;
 
@@ -739,7 +739,7 @@ class _QuickAddMappingBarState extends State<QuickAddMappingBar> {
     final resolved = _resolve();
     if (resolved == null) {
       setState(
-        () => _error = '请输入远端端口或表达式（如 3306 或 3306->13306）',
+        () => _error = '请输入远端端口或表达式（如 3306 或 3306-13306）',
       );
       return;
     }
@@ -820,10 +820,10 @@ class _QuickAddMappingBarState extends State<QuickAddMappingBar> {
           children: [
             Row(
               children: [
-                Icon(Icons.bolt_rounded, size: 16, color: p.brand),
+                Icon(Icons.add_link_rounded, size: 16, color: p.brand),
                 const SizedBox(width: 6),
                 Text(
-                  '快速添加自定义映射',
+                  '添加自定义端口',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: AppWeight.bold,
@@ -833,7 +833,7 @@ class _QuickAddMappingBarState extends State<QuickAddMappingBar> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '支持直接输入 3306->13306 或填写远端与本地端口，回车生效',
+                    '支持直接输入 3306-13306 或分栏填写远端与本地端口，回车生效',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11.5, color: p.textDim),
@@ -850,7 +850,7 @@ class _QuickAddMappingBarState extends State<QuickAddMappingBar> {
                 const SizedBox(width: 2),
                 TactileIconButton(
                   icon: Icons.close_rounded,
-                  tooltip: '收起快速添加',
+                  tooltip: '收起',
                   size: 28,
                   iconSize: 16,
                   color: p.textDim,
@@ -873,7 +873,7 @@ class _QuickAddMappingBarState extends State<QuickAddMappingBar> {
                       vertical: 10,
                     ),
                     labelText: '远端端口 / 表达式',
-                    hintText: '3306 或 3306->13306',
+                    hintText: '3306 或 3306-13306',
                   ),
                   onChanged: (_) => setState(() => _error = null),
                   onSubmitted: (_) => _submit(),

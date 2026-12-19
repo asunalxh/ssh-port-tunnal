@@ -654,7 +654,7 @@ class _HomePageState extends State<HomePage> {
                     allSessions: controller.sessions,
                   ),
                   icon: const Icon(Icons.add_link_rounded, size: 17),
-                  label: const Text('添加自定义映射'),
+                  label: const Text('添加端口映射'),
                 ),
                 if (activeCount > 0) const SizedBox(width: 8),
               ],
@@ -1361,7 +1361,7 @@ class _HomePageState extends State<HomePage> {
         onTap: session.rescan,
       ),
       ContextMenuAction(
-        label: '快速添加自定义端口映射…',
+        label: '添加自定义端口映射…',
         icon: Icons.add_link_rounded,
         onTap: () => showQuickAddMappingDialog(
           context,
