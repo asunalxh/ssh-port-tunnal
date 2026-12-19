@@ -14,6 +14,7 @@ import '../theme.dart';
 import 'context_menu.dart';
 import 'detail_page.dart';
 import 'logs_sheet.dart';
+import 'port_mapping_dialog.dart';
 import 'profile_sheet.dart';
 import 'settings_page.dart';
 import 'widgets.dart';
@@ -146,6 +147,21 @@ class _HomePageState extends State<HomePage> {
           shift: true,
         ): () {
           if (isDesktop) controller.setFloatingMode(!controller.floatingMode);
+        },
+        SingleActivator(
+          LogicalKeyboardKey.keyA,
+          control: !useMeta,
+          meta: useMeta,
+          shift: true,
+        ): () {
+          if (controller.sessions.isNotEmpty) {
+            showQuickAddMappingDialog(
+              context,
+              initialSession:
+                  _section == _WorkspaceSection.allTunnels ? null : selected,
+              allSessions: controller.sessions,
+            );
+          }
         },
         SingleActivator(
           LogicalKeyboardKey.comma,
@@ -631,6 +647,17 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
               const Spacer(),
+              if (controller.sessions.isNotEmpty) ...[
+                FilledButton.icon(
+                  onPressed: () => showQuickAddMappingDialog(
+                    context,
+                    allSessions: controller.sessions,
+                  ),
+                  icon: const Icon(Icons.add_link_rounded, size: 17),
+                  label: const Text('添加自定义映射'),
+                ),
+                if (activeCount > 0) const SizedBox(width: 8),
+              ],
               if (activeCount > 0)
                 OutlinedButton.icon(
                   onPressed: () {
@@ -1332,6 +1359,15 @@ class _HomePageState extends State<HomePage> {
         icon: Icons.refresh_rounded,
         enabled: session.state == LinkState.online,
         onTap: session.rescan,
+      ),
+      ContextMenuAction(
+        label: '快速添加自定义端口映射…',
+        icon: Icons.add_link_rounded,
+        onTap: () => showQuickAddMappingDialog(
+          context,
+          initialSession: session,
+          allSessions: controller.sessions,
+        ),
       ),
       const ContextMenuDivider(),
       ContextMenuAction(

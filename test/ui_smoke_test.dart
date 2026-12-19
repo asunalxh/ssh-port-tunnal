@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ssh_tunnal/app.dart';
 import 'package:ssh_tunnal/core/autostart.dart';
+import 'package:ssh_tunnal/core/port_mapping.dart';
 import 'package:ssh_tunnal/core/ssh_session.dart';
 import 'package:ssh_tunnal/core/window_shape.dart';
 import 'package:ssh_tunnal/data/credential_vault.dart';
@@ -16,6 +17,7 @@ import 'package:ssh_tunnal/ui/detail_page.dart';
 import 'package:ssh_tunnal/ui/floating_widget.dart';
 import 'package:ssh_tunnal/ui/home_page.dart';
 import 'package:ssh_tunnal/ui/logs_sheet.dart';
+import 'package:ssh_tunnal/ui/port_mapping_dialog.dart';
 import 'package:ssh_tunnal/ui/profile_sheet.dart';
 import 'package:ssh_tunnal/ui/settings_page.dart';
 import 'package:window_manager/window_manager.dart';
@@ -496,7 +498,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 切到全局隧道总览
-    await tester.tap(find.byIcon(Icons.swap_horiz_rounded));
+    await tester.tap(find.byTooltip('全局隧道总览'));
     await tester.pumpAndSettle();
     expect(find.text('全局隧道总览'), findsOneWidget);
     expect(find.text('前端'), findsOneWidget);
@@ -591,5 +593,193 @@ void main() {
     expect(mockVault, isEmpty);
     final loadedBack = await controller.secretsFor('sec-1');
     expect(loadedBack.privateKey, secrets.privateKey);
+  });
+
+  test('快捷端口映射表达式解析与跨节点本地端口冲突检测', () async {
+    final p1 = parseQuickPortMapping('8080');
+    expect(p1, isNotNull);
+    expect(p1!.remoteHost, '127.0.0.1');
+    expect(p1.remotePort, 8080);
+    expect(p1.localPort, isNull);
+
+    final p2 = parseQuickPortMapping('3306->13306 MySQL 主库');
+    expect(p2, isNotNull);
+    expect(p2!.remotePort, 3306);
+    expect(p2.localPort, 13306);
+    expect(p2.alias, 'MySQL 主库');
+
+    final p3 = parseQuickPortMapping('10.0.0.5:5432:15432 PG');
+    expect(p3, isNotNull);
+    expect(p3!.remoteHost, '10.0.0.5');
+    expect(p3.remotePort, 5432);
+    expect(p3.localPort, 15432);
+    expect(p3.alias, 'PG');
+
+    final p4 = parseQuickPortMapping('6379：16379');
+    expect(p4, isNotNull);
+    expect(p4!.remotePort, 6379);
+    expect(p4.localPort, 16379);
+
+    expect(parseQuickPortMapping('not-a-port'), isNull);
+    expect(parseQuickPortMapping('70000->80'), isNull);
+
+    final controller = await buildController([
+      SshProfile(
+        id: 'n-a',
+        name: '节点A',
+        host: '10.0.0.1',
+        username: 'root',
+        rules: [
+          PortRule(remotePort: 3306, localPort: 13306, manual: true),
+        ],
+      ),
+      SshProfile(
+        id: 'n-b',
+        name: '节点B',
+        host: '10.0.0.2',
+        username: 'root',
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    final conflict = findLocalPortConflict(
+      controller.sessions,
+      localPort: 13306,
+      excludeSessionId: 'n-b',
+      excludeRemotePort: 3306,
+    );
+    expect(conflict, isNotNull);
+    expect(conflict!.sessionName, '节点A');
+
+    // 排除自身后不应报冲突
+    final selfCheck = findLocalPortConflict(
+      controller.sessions,
+      localPort: 13306,
+      excludeSessionId: 'n-a',
+      excludeRemotePort: 3306,
+    );
+    expect(selfCheck, isNull);
+
+    final used = collectUsedLocalPorts(controller.sessions);
+    final suggested = suggestAvailableLocalPort(13306, used);
+    expect(suggested, isNot(13306));
+    expect(used.contains(suggested), isFalse);
+  });
+
+  testWidgets('详情页内联快速映射与单端口自定义本地映射弹窗完整交互', (tester) async {
+    tester.view.physicalSize = const Size(1100, 760);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = await buildController([
+      SshProfile(
+        id: 'map-1',
+        name: '业务机',
+        host: '10.0.0.20',
+        username: 'ops',
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(wrap(controller, const HomePage()));
+    await tester.pumpAndSettle();
+
+    // 1. 展开详情页「快速映射」内联条并输入表达式添加 3306->13306 MySQL
+    await tester.tap(find.text('快速映射'));
+    await tester.pumpAndSettle();
+    expect(find.byType(QuickAddMappingBar), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, '远端端口 / 表达式'),
+      '3306->13306 MySQL',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '添加'));
+    await tester.pumpAndSettle();
+
+    final session = controller.sessions.single;
+    expect(session.tunnels.length, 1);
+    expect(session.tunnels.single.remotePort, 3306);
+    expect(session.tunnels.single.desiredLocalPort, 13306);
+    expect(session.tunnels.single.hasCustomLocalPort, isTrue);
+    expect(session.tunnels.single.alias, 'MySQL');
+    expect(find.text('自定义 :13306'), findsOneWidget);
+
+    // 2. 点击端口卡片上的「自定义本地端口」图标按钮修改本地端口为 23306
+    final swapInTile = find.descendant(
+      of: find.byType(TunnelTile),
+      matching: find.byIcon(Icons.swap_horiz_rounded),
+    );
+    await tester.tap(swapInTile);
+    await tester.pumpAndSettle();
+    expect(find.text('自定义本地端口 · :3306'), findsOneWidget);
+
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      '23306',
+    );
+    await tester.tap(find.text('应用映射'));
+    await tester.pumpAndSettle();
+
+    expect(session.tunnels.single.desiredLocalPort, 23306);
+    expect(session.profile.ruleFor(3306)?.localPort, 23306);
+    expect(find.text('自定义 :23306'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('悬浮窗展开面板内置迷你快速添加自定义映射无溢出', (tester) async {
+    final controller = await buildController([
+      SshProfile(
+        id: 'flt-add',
+        name: '云节点',
+        host: '10.0.0.88',
+        username: 'root',
+      ),
+    ]);
+    addTearDown(controller.dispose);
+
+    tester.view.physicalSize =
+        floatingWindowSizeFor(FloatingPanelMode.compact, 1.0);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      wrap(
+        controller,
+        FloatingOverlayView(
+          onRestoreMain: () {},
+          onModeChanged: (_) {},
+          onHideToTray: () {},
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 展开菜单 -> 完整面板
+    await tester.tap(find.text('0 B/s'));
+    tester.view.physicalSize =
+        floatingWindowSizeFor(FloatingPanelMode.menu, 1.0);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('展开节点与活动端口面板'));
+    tester.view.physicalSize =
+        floatingWindowSizeFor(FloatingPanelMode.expanded, 1.0);
+    await tester.pumpAndSettle();
+
+    // 打开迷你快速映射条并添加 6379->16379 Redis
+    await tester.tap(find.byIcon(Icons.add_link_rounded));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '6379->16379 Redis');
+    await tester.tap(find.byIcon(Icons.check_rounded));
+    await tester.pumpAndSettle();
+
+    final rule = controller.sessions.single.profile.ruleFor(6379);
+    expect(rule, isNotNull);
+    expect(rule!.localPort, 16379);
+    expect(rule.alias, 'Redis');
+    expect(tester.takeException(), isNull);
   });
 }

@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/autostart.dart';
 import '../core/net_info.dart';
+import '../core/port_mapping.dart';
 import '../core/ssh_session.dart';
 import '../models.dart';
 import '../state/controller.dart';
 import '../theme.dart';
 import 'context_menu.dart';
 import 'logs_sheet.dart';
+import 'port_mapping_dialog.dart';
 import 'widgets.dart';
 
 /// 独立详情页（用于窄屏 / 移动端路由跳转）。
@@ -107,6 +110,7 @@ class _DetailPaneState extends State<DetailPane> {
   String _query = '';
   _PortFilter _filter = _PortFilter.all;
   bool _localCompactFallback = false;
+  bool _showQuickAdd = false;
 
   @override
   void didUpdateWidget(DetailPane oldWidget) {
@@ -115,6 +119,7 @@ class _DetailPaneState extends State<DetailPane> {
       _search.clear();
       _query = '';
       _filter = _PortFilter.all;
+      _showQuickAdd = false;
     }
   }
 
@@ -187,6 +192,16 @@ class _DetailPaneState extends State<DetailPane> {
             _telemetry(context, session),
             const SizedBox(height: 20),
             _sectionTitle(context, session, controller, compactView),
+            if (_showQuickAdd) ...[
+              const SizedBox(height: 10),
+              QuickAddMappingBar(
+                session: session,
+                allSessions: controller?.sessions ?? <SshSession>[session],
+                onOpenFullDialog: () =>
+                    _openQuickAddDialog(context, session, controller),
+                onClose: () => setState(() => _showQuickAdd = false),
+              ),
+            ],
             if (session.tunnels.length >= 3 ||
                 _query.isNotEmpty ||
                 _filter != _PortFilter.all) ...[
@@ -388,8 +403,8 @@ class _DetailPaneState extends State<DetailPane> {
               _iconBtn(
                 context,
                 icon: Icons.add_link_rounded,
-                tooltip: '手动添加转发端口',
-                onTap: () => _addManualPort(context, session),
+                tooltip: '快速添加自定义端口映射 (Ctrl+Shift+A)',
+                onTap: () => _openQuickAddDialog(context, session, controller),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -625,6 +640,35 @@ class _DetailPaneState extends State<DetailPane> {
           style: TextStyle(fontSize: 12, color: p.textDim),
         ),
         const Spacer(),
+        TactileSurface(
+          radius: 9,
+          color: _showQuickAdd
+              ? p.brand.withValues(alpha: p.isDark ? 0.26 : 0.16)
+              : p.brand.withValues(alpha: p.isDark ? 0.14 : 0.09),
+          borderColor: p.brand.withValues(alpha: _showQuickAdd ? 0.72 : 0.36),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+          onTap: () => setState(() => _showQuickAdd = !_showQuickAdd),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _showQuickAdd ? Icons.expand_less_rounded : Icons.add_rounded,
+                size: 15,
+                color: p.brand,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '快速映射',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: AppWeight.bold,
+                  color: p.brand,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 6),
         if (activeList.isNotEmpty)
           TactileIconButton(
             icon: Icons.copy_all_rounded,
@@ -784,9 +828,10 @@ class _DetailPaneState extends State<DetailPane> {
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
-                onPressed: () => _addManualPort(context, session),
+                onPressed: () =>
+                    _openQuickAddDialog(context, session, controller),
                 icon: const Icon(Icons.add_link_rounded, size: 17),
-                label: const Text('手动添加转发规则'),
+                label: const Text('快速添加自定义映射'),
               ),
             ],
           ),
@@ -872,134 +917,16 @@ class _DetailPaneState extends State<DetailPane> {
     ];
   }
 
-  Future<void> _addManualPort(BuildContext context, SshSession session) async {
-    final remotePortCtrl = TextEditingController();
-    final localPortCtrl = TextEditingController();
-    final remoteHostCtrl = TextEditingController(text: '127.0.0.1');
-    final aliasCtrl = TextEditingController();
-    String? error;
-
-    try {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => StatefulBuilder(
-          builder: (context, setDialogState) {
-            final p = context.palette;
-            return AlertDialog(
-              title: const Text('手动添加转发端口'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      '手动规则在服务端扫描未列出时也会保留，可用于转发远端内网其他主机或稍后启动的服务。',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: p.textDim,
-                        height: 1.45,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          flex: 3,
-                          child: TextField(
-                            controller: remoteHostCtrl,
-                            decoration: const InputDecoration(
-                              labelText: '远端目标主机',
-                              hintText: '127.0.0.1',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          flex: 2,
-                          child: TextField(
-                            controller: remotePortCtrl,
-                            keyboardType: TextInputType.number,
-                            autofocus: true,
-                            decoration: const InputDecoration(
-                              labelText: '远端端口',
-                              hintText: '3306',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: localPortCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: '本地监听端口（可选）',
-                        hintText: '留空表示与远端端口一致',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: aliasCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '备注名称（可选）',
-                        hintText: '例如：生产数据库 / 管理后台',
-                      ),
-                    ),
-                    if (error != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        error!,
-                        style: TextStyle(fontSize: 12, color: p.danger),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    final rp = int.tryParse(remotePortCtrl.text.trim());
-                    if (rp == null || rp < 1 || rp > 65535) {
-                      setDialogState(() => error = '远端端口需在 1 - 65535 之间');
-                      return;
-                    }
-                    final lpText = localPortCtrl.text.trim();
-                    if (lpText.isNotEmpty) {
-                      final lp = int.tryParse(lpText);
-                      if (lp == null || lp < 1 || lp > 65535) {
-                        setDialogState(() => error = '本地端口需在 1 - 65535 之间');
-                        return;
-                      }
-                    }
-                    Navigator.of(context).pop(true);
-                  },
-                  child: const Text('添加'),
-                ),
-              ],
-            );
-          },
-        ),
-      );
-      if (confirmed != true) return;
-      final rp = int.parse(remotePortCtrl.text.trim());
-      final lpText = localPortCtrl.text.trim();
-      final lp = lpText.isEmpty ? null : int.tryParse(lpText);
-      await session.addManualPort(
-        remotePort: rp,
-        remoteHost: remoteHostCtrl.text.trim(),
-        localPort: lp,
-        alias: aliasCtrl.text.trim(),
-      );
-    } finally {
-      remotePortCtrl.dispose();
-      localPortCtrl.dispose();
-      remoteHostCtrl.dispose();
-      aliasCtrl.dispose();
-    }
+  Future<void> _openQuickAddDialog(
+    BuildContext context,
+    SshSession session,
+    AppController? controller,
+  ) async {
+    await showQuickAddMappingDialog(
+      context,
+      initialSession: session,
+      allSessions: controller?.sessions ?? <SshSession>[session],
+    );
   }
 }
 
@@ -1142,7 +1069,10 @@ class _TunnelTileState extends State<TunnelTile> {
                         horizontal: 4,
                         vertical: 2,
                       ),
-                      onTap: active ? () => _copyLocal(context) : null,
+                      onTap: active
+                          ? () => _copyLocal(context)
+                          : () => _editLocalPort(context),
+                      onLongPress: () => _editLocalPort(context),
                       child: LanIpBuilder(
                         builder: (context, lanIp) => Row(
                           children: [
@@ -1162,10 +1092,33 @@ class _TunnelTileState extends State<TunnelTile> {
                                 style: AppTheme.monoStyle(
                                   fontSize: 12,
                                   weight: AppWeight.bold,
-                                  color: active ? p.text : p.textDim,
+                                  color: tunnel.hasCustomLocalPort
+                                      ? p.brand
+                                      : (active ? p.text : p.textDim),
                                 ),
                               ),
                             ),
+                            if (tunnel.hasCustomLocalPort) ...[
+                              const SizedBox(width: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 0.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: p.brand.withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '自定义',
+                                  style: TextStyle(
+                                    fontSize: 9,
+                                    fontWeight: AppWeight.bold,
+                                    color: p.brand,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -1204,6 +1157,16 @@ class _TunnelTileState extends State<TunnelTile> {
                     ),
                   ],
                   const SizedBox(width: 6),
+                  TactileIconButton(
+                    icon: Icons.swap_horiz_rounded,
+                    tooltip: '自定义本地端口（当前 :${tunnel.localPort}）',
+                    size: 28,
+                    iconSize: 16,
+                    radius: 8,
+                    color: tunnel.hasCustomLocalPort ? p.brand : p.textDim,
+                    onTap: () => _editLocalPort(context),
+                  ),
+                  const SizedBox(width: 2),
                   TactileIconButton(
                     icon: Icons.open_in_new_rounded,
                     tooltip: '在浏览器打开',
@@ -1394,8 +1357,10 @@ class _TunnelTileState extends State<TunnelTile> {
                               horizontal: 4,
                               vertical: 1.5,
                             ),
-                            onTap: active ? () => _copyLocal(context) : null,
-                            onLongPress: () => _editRule(context),
+                            onTap: active
+                                ? () => _copyLocal(context)
+                                : () => _editLocalPort(context),
+                            onLongPress: () => _editLocalPort(context),
                             child: LanIpBuilder(
                               builder: (context, lanIp) => Row(
                                 children: [
@@ -1404,7 +1369,9 @@ class _TunnelTileState extends State<TunnelTile> {
                                         ? Icons.lan_outlined
                                         : Icons.arrow_forward_rounded,
                                     size: 12.5,
-                                    color: lanEnabled ? p.accent : p.textDim,
+                                    color: tunnel.hasCustomLocalPort
+                                        ? p.brand
+                                        : (lanEnabled ? p.accent : p.textDim),
                                   ),
                                   const SizedBox(width: 4),
                                   Flexible(
@@ -1415,7 +1382,9 @@ class _TunnelTileState extends State<TunnelTile> {
                                       style: AppTheme.monoStyle(
                                         fontSize: 12.5,
                                         weight: AppWeight.bold,
-                                        color: active ? p.text : p.textDim,
+                                        color: tunnel.hasCustomLocalPort
+                                            ? p.brand
+                                            : (active ? p.text : p.textDim),
                                       ),
                                     ),
                                   ),
@@ -1435,11 +1404,21 @@ class _TunnelTileState extends State<TunnelTile> {
                       ),
                     ),
                     TactileIconButton(
+                      icon: Icons.swap_horiz_rounded,
+                      tooltip: '自定义本地端口（当前 :${tunnel.localPort}）',
+                      size: 28,
+                      iconSize: 16,
+                      radius: 8,
+                      color: tunnel.hasCustomLocalPort ? p.brand : p.textDim,
+                      onTap: () => _editLocalPort(context),
+                    ),
+                    const SizedBox(width: 2),
+                    TactileIconButton(
                       icon: Icons.open_in_new_rounded,
                       tooltip:
                           '在浏览器打开 ${browserSchemeForPort(tunnel.remotePort)}://127.0.0.1:${tunnel.localPort}',
-                      size: 30,
-                      iconSize: 16.5,
+                      size: 28,
+                      iconSize: 16,
                       radius: 8,
                       color: p.accent,
                       onTap: active ? () => _openInBrowser(context) : null,
@@ -1448,8 +1427,8 @@ class _TunnelTileState extends State<TunnelTile> {
                     TactileIconButton(
                       icon: Icons.tune_rounded,
                       tooltip: '编辑本地端口与备注',
-                      size: 30,
-                      iconSize: 16.5,
+                      size: 28,
+                      iconSize: 16,
                       radius: 8,
                       color: p.textDim,
                       onTap: () => _editRule(context),
@@ -1478,6 +1457,26 @@ class _TunnelTileState extends State<TunnelTile> {
                         : (tunnel.enabled ? '等待连接启动' : '已关闭'));
                 return Row(
                   children: [
+                    if (tunnel.hasCustomLocalPort && !tunnel.portFallback)
+                      Container(
+                        margin: const EdgeInsets.only(right: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.brand.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          '自定义 :${tunnel.desiredLocalPort}',
+                          style: AppTheme.monoStyle(
+                            fontSize: 9.5,
+                            weight: AppWeight.bold,
+                            color: p.brand,
+                          ),
+                        ),
+                      ),
                     if (tunnel.portFallback)
                       Tooltip(
                         message:
@@ -1561,6 +1560,19 @@ class _TunnelTileState extends State<TunnelTile> {
         highlight: !tunnel.enabled,
         onTap: () => session.togglePort(tunnel.remotePort, !tunnel.enabled),
       ),
+      ContextMenuAction(
+        label: '修改本地映射端口…',
+        trailing: ':${tunnel.localPort}',
+        icon: Icons.swap_horiz_rounded,
+        onTap: () => _editLocalPort(context),
+      ),
+      if (tunnel.hasCustomLocalPort)
+        ContextMenuAction(
+          label: '恢复默认本地端口',
+          trailing: ':${tunnel.remotePort}',
+          icon: Icons.restart_alt_rounded,
+          onTap: () => session.setLocalPort(tunnel.remotePort, null),
+        ),
       const ContextMenuDivider(),
       ContextMenuAction(
         label: '复制本地地址',
@@ -1654,6 +1666,15 @@ class _TunnelTileState extends State<TunnelTile> {
     await openUrlInBrowser(context, '$scheme://127.0.0.1:${tunnel.localPort}');
   }
 
+  Future<void> _editLocalPort(BuildContext context) async {
+    await showQuickLocalPortDialog(
+      context,
+      session: session,
+      tunnel: tunnel,
+      allSessions: widget.controller?.sessions ?? <SshSession>[session],
+    );
+  }
+
   Future<void> _editRule(BuildContext context) async {
     final localPortCtrl = TextEditingController(
       text: tunnel.configuredLocalPort?.toString() ?? '',
@@ -1687,10 +1708,109 @@ class _TunnelTileState extends State<TunnelTile> {
                     TextField(
                       controller: localPortCtrl,
                       keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      style: AppTheme.monoStyle(
+                        fontSize: 13.5,
+                        weight: AppWeight.bold,
+                        color: p.brand,
+                      ),
                       decoration: InputDecoration(
-                        labelText: '本地监听端口',
+                        labelText: '映射到本地端口',
                         hintText: '留空表示与远端一致（${tunnel.remotePort}）',
                       ),
+                      onChanged: (_) => setDialogState(() => error = null),
+                    ),
+                    const SizedBox(height: 8),
+                    Builder(
+                      builder: (_) {
+                        final sessions = widget.controller?.sessions ??
+                            <SshSession>[session];
+                        final raw = localPortCtrl.text.trim();
+                        final targetPort = raw.isEmpty
+                            ? tunnel.remotePort
+                            : int.tryParse(raw);
+                        final used = collectUsedLocalPorts(
+                          sessions,
+                          excludeSessionId: session.profile.id,
+                          excludeRemotePort: tunnel.remotePort,
+                        );
+                        final conflict = isValidPort(targetPort)
+                            ? findLocalPortConflict(
+                                sessions,
+                                localPort: targetPort!,
+                                excludeSessionId: session.profile.id,
+                                excludeRemotePort: tunnel.remotePort,
+                              )
+                            : null;
+                        final suggested = suggestAvailableLocalPort(
+                          isValidPort(targetPort)
+                              ? targetPort!
+                              : tunnel.remotePort,
+                          used,
+                        );
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                TactileSurface(
+                                  radius: 7,
+                                  color: p.surfaceHigh,
+                                  borderColor: p.outline,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3.5,
+                                  ),
+                                  onTap: () {
+                                    localPortCtrl.clear();
+                                    setDialogState(() => error = null);
+                                  },
+                                  child: Text(
+                                    '同远端 :${tunnel.remotePort}',
+                                    style: AppTheme.monoStyle(
+                                      fontSize: 11,
+                                      color: p.textDim,
+                                    ),
+                                  ),
+                                ),
+                                if (suggested != tunnel.remotePort)
+                                  TactileSurface(
+                                    radius: 7,
+                                    color: p.surfaceHigh,
+                                    borderColor: p.outline,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3.5,
+                                    ),
+                                    onTap: () {
+                                      localPortCtrl.text = '$suggested';
+                                      setDialogState(() => error = null);
+                                    },
+                                    child: Text(
+                                      '推荐空闲 :$suggested',
+                                      style: AppTheme.monoStyle(
+                                        fontSize: 11,
+                                        color: p.brand,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (conflict != null) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                '提示：${conflict.describe(currentSessionId: session.profile.id)}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: p.warning,
+                                ),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
                     ),
                     if (tunnel.manual) ...[
                       const SizedBox(height: 10),

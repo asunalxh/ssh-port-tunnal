@@ -6,6 +6,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../core/autostart.dart';
 import '../core/net_info.dart';
+import '../core/port_mapping.dart';
 import '../core/ssh_session.dart';
 import '../state/controller.dart';
 import '../theme.dart';
@@ -96,6 +97,16 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
   int _tab = 0; // 0 = 节点, 1 = 活动端口
   bool _orbHovered = false;
   bool _orbPressed = false;
+  bool _showMiniQuickAdd = false;
+  String? _quickAddNodeId;
+  String? _quickAddError;
+  final TextEditingController _quickAddCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _quickAddCtrl.dispose();
+    super.dispose();
+  }
 
   void _setMode(FloatingPanelMode next) {
     if (_mode == next) return;
@@ -103,6 +114,10 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
       _mode = next;
       _orbHovered = false;
       _orbPressed = false;
+      if (next != FloatingPanelMode.expanded) {
+        _showMiniQuickAdd = false;
+        _quickAddError = null;
+      }
     });
     widget.onModeChanged(next);
   }
@@ -771,6 +786,25 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
                 onTap: () => setState(() => _tab = 1),
               ),
               const Spacer(),
+              if (controller.sessions.isNotEmpty) ...[
+                TactileIconButton(
+                  icon: _showMiniQuickAdd
+                      ? Icons.close_rounded
+                      : Icons.add_link_rounded,
+                  tooltip: _showMiniQuickAdd ? '收起快速映射' : '快速添加自定义端口映射',
+                  size: 26,
+                  iconSize: 15,
+                  color: p.brand,
+                  backgroundColor: p.brand.withValues(
+                    alpha: _showMiniQuickAdd ? 0.24 : 0.12,
+                  ),
+                  onTap: () => setState(() {
+                    _showMiniQuickAdd = !_showMiniQuickAdd;
+                    _quickAddError = null;
+                  }),
+                ),
+                const SizedBox(width: 5),
+              ],
               TactileIconButton(
                 icon: controller.anyActive
                     ? Icons.power_settings_new_rounded
@@ -796,12 +830,157 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
             ],
           ),
         ),
+        if (_showMiniQuickAdd && controller.sessions.isNotEmpty)
+          _buildMiniQuickAddStrip(context, controller),
         Expanded(
           child: _tab == 0
               ? _buildNodesList(context, controller)
               : _buildActivePortsList(context, controller),
         ),
       ],
+    );
+  }
+
+  Widget _buildMiniQuickAddStrip(
+    BuildContext context,
+    AppController controller,
+  ) {
+    final p = context.palette;
+    final sessions = controller.sessions;
+    final target = sessions.firstWhere(
+      (s) => s.profile.id == _quickAddNodeId,
+      orElse: () => sessions.firstWhere(
+        (s) => s.isOnline,
+        orElse: () => sessions.first,
+      ),
+    );
+
+    Future<void> submit() async {
+      final parsed = parseQuickPortMapping(_quickAddCtrl.text);
+      if (parsed == null) {
+        setState(() => _quickAddError = '格式如 3306->13306 或 8080');
+        return;
+      }
+      await target.addManualPort(
+        remotePort: parsed.remotePort,
+        remoteHost: parsed.remoteHost,
+        localPort: parsed.localPort,
+        alias: parsed.alias,
+      );
+      if (!mounted) return;
+      _quickAddCtrl.clear();
+      setState(() {
+        _quickAddError = null;
+        _showMiniQuickAdd = false;
+        _tab = 1;
+      });
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(8, 7, 8, 7),
+        decoration: BoxDecoration(
+          color: p.surfaceHigh,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: p.brand.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (sessions.length > 1) ...[
+              SizedBox(
+                height: 22,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: sessions.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 4),
+                  itemBuilder: (context, index) {
+                    final s = sessions[index];
+                    final selected = s.profile.id == target.profile.id;
+                    return TactileSurface(
+                      radius: 6,
+                      color: selected
+                          ? p.brand.withValues(alpha: p.isDark ? 0.28 : 0.16)
+                          : p.surface,
+                      borderColor: selected ? p.brand : p.outline,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      onTap: () =>
+                          setState(() => _quickAddNodeId = s.profile.id),
+                      child: Center(
+                        child: Text(
+                          s.profile.name,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: selected
+                                ? AppWeight.bold
+                                : AppWeight.regular,
+                            color: selected ? p.brand : p.textDim,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 5),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 30,
+                    child: TextField(
+                      controller: _quickAddCtrl,
+                      autofocus: true,
+                      style: AppTheme.monoStyle(fontSize: 11.5, color: p.text),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        filled: true,
+                        fillColor: p.surface,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        hintText: '远端->本地 如 3306->13306',
+                        hintStyle: TextStyle(fontSize: 10.5, color: p.textDim),
+                      ),
+                      onChanged: (_) {
+                        if (_quickAddError != null) {
+                          setState(() => _quickAddError = null);
+                        }
+                      },
+                      onSubmitted: (_) => submit(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                TactileIconButton(
+                  icon: Icons.check_rounded,
+                  tooltip: '添加并启用映射',
+                  size: 30,
+                  iconSize: 16,
+                  radius: 8,
+                  color: Colors.white,
+                  backgroundColor: p.brand,
+                  onTap: submit,
+                ),
+              ],
+            ),
+            if (_quickAddError != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _quickAddError!,
+                style: TextStyle(fontSize: 10, color: p.danger),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -987,12 +1166,14 @@ class _FloatingOverlayViewState extends State<FloatingOverlayView> {
                           ),
                         ),
                         Text(
-                          addr,
+                          t.hasCustomLocalPort
+                              ? ':${t.remotePort} → $addr'
+                              : addr,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTheme.monoStyle(
                             fontSize: 10.5,
-                            color: p.accent,
+                            color: t.hasCustomLocalPort ? p.brand : p.accent,
                           ),
                         ),
                       ],

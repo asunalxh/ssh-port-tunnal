@@ -75,6 +75,7 @@ class TunnelRuntime {
   int get desiredLocalPort => _localPort ?? remotePort;
   int get localPort => boundPort ?? _localPort ?? remotePort;
   int? get configuredLocalPort => _localPort;
+  bool get hasCustomLocalPort => _localPort != null && _localPort != remotePort;
 
   void setLocalPort(int? value) => _localPort = value;
 
@@ -361,16 +362,19 @@ class SshSession extends ChangeNotifier {
   }
 
   Future<void> setLocalPort(int remotePort, int? localPort) async {
+    final normalized = (localPort == null || localPort == remotePort)
+        ? null
+        : localPort;
     final rule = profile.ensureRule(remotePort);
-    rule.localPort = localPort;
-    _tunnelFor(remotePort)?.setLocalPort(localPort);
+    rule.localPort = normalized;
+    _tunnelFor(remotePort)?.setLocalPort(normalized);
     onProfileDirty();
     notifyListeners();
     _send(
       <String, dynamic>{
         'cmd': 'setLocalPort',
         'port': remotePort,
-        'localPort': localPort,
+        'localPort': normalized,
       },
     );
   }
@@ -388,9 +392,12 @@ class SshSession extends ChangeNotifier {
     final payload = <String, dynamic>{'cmd': 'updateRule', 'port': remotePort};
 
     if (updateLocalPort) {
-      rule.localPort = localPort;
+      final normalized = (localPort == null || localPort == remotePort)
+          ? null
+          : localPort;
+      rule.localPort = normalized;
       payload['updateLocalPort'] = true;
-      payload['localPort'] = localPort;
+      payload['localPort'] = normalized;
     }
     if (remoteHost != null && remoteHost.trim().isNotEmpty) {
       rule.remoteHost = remoteHost.trim();
@@ -432,13 +439,18 @@ class SshSession extends ChangeNotifier {
     final cleanedAlias = alias?.trim();
     final finalAlias =
         (cleanedAlias == null || cleanedAlias.isEmpty) ? null : cleanedAlias;
+    final normalizedLocal = (localPort == null || localPort == remotePort)
+        ? null
+        : localPort;
 
     final rule = profile.ensureRule(remotePort, defaultEnabled: true)
       ..enabled = true
       ..remoteHost = host
-      ..localPort = localPort
-      ..alias = finalAlias
+      ..localPort = normalizedLocal
       ..manual = true;
+    if (finalAlias != null) {
+      rule.alias = finalAlias;
+    }
 
     final existing = _tunnelFor(remotePort);
     if (existing == null) {
@@ -446,20 +458,20 @@ class SshSession extends ChangeNotifier {
         TunnelRuntime(
           remotePort: remotePort,
           remoteHost: host,
-          alias: finalAlias,
+          alias: rule.alias,
           manual: true,
           enabled: true,
-          localPort: localPort,
+          localPort: normalizedLocal,
         ),
       );
       tunnels.sort((a, b) => a.remotePort.compareTo(b.remotePort));
     } else {
       existing
         ..remoteHost = host
-        ..alias = finalAlias ?? existing.alias
+        ..alias = rule.alias
         ..manual = true
         ..enabled = rule.enabled
-        ..setLocalPort(localPort);
+        ..setLocalPort(normalizedLocal);
     }
 
     onProfileDirty();
@@ -469,8 +481,8 @@ class SshSession extends ChangeNotifier {
         'cmd': 'addManualRule',
         'port': remotePort,
         'remoteHost': host,
-        'localPort': localPort,
-        'alias': finalAlias,
+        'localPort': normalizedLocal,
+        'alias': rule.alias,
       });
     }
   }
